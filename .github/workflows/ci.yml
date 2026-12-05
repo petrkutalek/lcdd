@@ -1,0 +1,41 @@
+# Lints and tests pull requests (including those opened by Dependabot).
+# Mirrors the amd64 job of release.yml.
+name: ci
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TARGET: x86_64-unknown-linux-musl
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustup target add "$TARGET"
+
+      - name: Lint and unit tests
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --features hw-tests -- -D warnings
+          cargo test --locked --release
+
+      - name: Build
+        run: cargo build --locked --release --target "$TARGET"
+
+      - name: End-to-end test
+        run: |
+          pipx install uv
+          uv run tests/e2e.py "target/$TARGET/release/lcdd"
