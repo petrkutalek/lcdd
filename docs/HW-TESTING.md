@@ -1,0 +1,261 @@
+# Testing on real hardware
+
+## 1. Preconditions
+
+- A Linux machine with the display connected over USB.
+- A Rust toolchain, 1.85 or newer (edition 2024), e.g. installed via `rustup`.
+- Nothing else may use the port. Stop the Python program first (turing-smart-screen-python). lcdd opens the port exclusively, so a second user gets `Device or resource busy`.
+- Your user can access the device (group `dialout` on most distributions):
+
+```bash
+ls -l /dev/ttyACM* /dev/serial/by-id/
+```
+
+```bash
+id -nG
+```
+
+If `dialout` is missing:
+
+```bash
+sudo usermod -aG dialout "$USER"
+```
+
+Then log out and back in for the group change to take effect.
+
+### ModemManager
+
+ModemManager probes new `ttyACM` devices by sending AT commands to them. It can grab the port or put unexpected bytes into the display's input. Check whether it is running:
+
+```bash
+systemctl is-active ModemManager
+```
+
+If it is active, tell it to ignore the display:
+
+```bash
+echo 'ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="5722", ENV{ID_MM_DEVICE_IGNORE}="1"' | sudo tee /etc/udev/rules.d/99-lcdd.rules
+```
+
+```bash
+sudo udevadm control --reload-rules
+```
+
+Then unplug the display and plug it back in.
+
+## 2. Build and unit tests
+
+`lcdd probe` and `lcdd bench` (§3–7) need the cargo feature `hw-tools`:
+
+```bash
+cargo build --release --features hw-tools
+```
+
+```bash
+cargo test
+```
+
+## 3. Device information
+
+```bash
+lsusb -v -d 1a86:5722 2>/dev/null | grep -E 'idVendor|idProduct|iProduct|iSerial|bcdUSB|wMaxPacketSize|bInterfaceClass'
+```
+
+```bash
+udevadm info -q property -n /dev/ttyACM0 | grep -E 'ID_SERIAL|ID_MODEL|ID_USB_DRIVER|DEVLINKS'
+```
+
+## 4. Probe (interactive)
+
+```bash
+./target/release/lcdd probe /dev/ttyACM0
+```
+
+Watch the display and answer each question with the letter shown. Keep the summary printed at the end.
+
+## 5. Benchmark
+
+```bash
+./target/release/lcdd bench /dev/ttyACM0 | tee bench.txt
+```
+
+The benchmark draws colored test patterns in portrait and in landscape, and leaves the display black when it finishes. Its run time depends on the device throughput.
+
+## 6. What to report
+
+1. The probe summary.
+2. The complete `bench.txt`.
+3. The output of the commands in §3.
+4. Anything unusual you saw on the display: flicker, wrong colors, shifted or garbled images, a frozen display.
+5. Any error message, verbatim.
+
+## 7. Troubleshooting
+
+| Symptom | Likely cause | Check / fix |
+|---|---|---|
+| `Permission denied` | user not in `dialout` | §1 |
+| `Device or resource busy` | another process has the port open | `fuser -v /dev/ttyACM0` |
+| HELLO reply `(0 B)` / `unknown` | the device did not answer within 1 s | unplug and replug the display, run the probe again |
+| benchmark hangs | the device stopped reading data (flow control) | Ctrl+C, replug, report the last printed line |
+| garbled image | bytes lost or misaligned | report which case and orientation it happened in |
+
+## 8. Daemon on real hardware
+
+Use a second terminal for the `curl` commands. Test images:
+
+```bash
+uv run --with pillow python3 -c "
+from PIL import Image, ImageDraw
+im = Image.new('RGB', (320, 480), (20, 40, 80)); d = ImageDraw.Draw(im)
+for i in range(0, 320, 20): d.line([(i, 0), (319 - i, 479)], fill=(255, 200, 0))
+im.save('full.png')
+t = Image.new('RGBA', (120, 40), (255, 255, 255, 0)); ImageDraw.Draw(t).rectangle([0, 0, 119, 39], outline=(255, 0, 0, 255), width=4)
+t.save('box.png')
+Image.new('RGB', (100, 20), (0, 200, 0)).save('field.png')"
+```
+
+### 8.1 Start: the display must go dark and stay dark
+
+Plug the display in. It shows its white power-up screen. Then start the daemon:
+
+```bash
+./target/release/lcdd /dev/ttyACM0
+```
+
+Expected:
+- Log lines `listening on http://127.0.0.1:8523` and `connected to /dev/ttyACM0 (USBMONITOR_3_5)`.
+- The white screen goes dark within a fraction of a second.
+- The screen stays dark (`--initial-power first-image`).
+
+```bash
+curl -s http://127.0.0.1:8523/status
+```
+
+Expected: `"connected":true`, `"power":"off-until-image"`.
+
+### 8.2 First image: a complete frame appears at once
+
+```bash
+curl -s --data-binary @full.png -H 'Content-Type: image/png' 'http://127.0.0.1:8523/image?x=0&y=0&w=320&h=480'
+```
+
+Expected:
+- The screen turns on showing the complete picture, without a white flash and without a visible top-to-bottom drawing.
+- The response is `"flushed":true` with `"bytes":307218` (frame 307 206 B, `SCREEN_ON` and `SET_BRIGHTNESS` 6 B each) and `"ms"` around 1250.
+
+### 8.3 Partial updates
+
+```bash
+curl -s --data-binary @field.png -H 'Content-Type: image/png' 'http://127.0.0.1:8523/image?x=10&y=10&w=100&h=20'
+```
+
+Expected: a green field at the top left, `"rects":1`, `"bytes":4006`, `"ms"` around 16.
+
+Send the same request again. Expected: `"rects":0`, `"bytes":0`.
+
+```bash
+curl -s --data-binary @box.png -H 'Content-Type: image/png' 'http://127.0.0.1:8523/image?x=100&y=200&w=120&h=40'
+```
+
+Expected: a red frame with the picture visible inside it (transparency).
+
+```bash
+curl -s -H 'Content-Type: application/json' -d '{"x":0,"y":460,"w":320,"h":20,"color":"ff00ff"}' http://127.0.0.1:8523/fill
+```
+
+Expected: a magenta bar at the bottom.
+
+### 8.4 Power and brightness
+
+```bash
+curl -s -H 'Content-Type: application/json' -d '{"on":false}' http://127.0.0.1:8523/power
+```
+
+```bash
+curl -s --data-binary @field.png -H 'Content-Type: image/png' 'http://127.0.0.1:8523/image?x=200&y=100&w=100&h=20'
+```
+
+```bash
+curl -s -H 'Content-Type: application/json' -d '{"on":true}' http://127.0.0.1:8523/power
+```
+
+Expected: the screen goes dark, stays dark while the image is sent, and turns on with the new green field already in place.
+
+```bash
+curl -s -H 'Content-Type: application/json' -d '{"level":10}' http://127.0.0.1:8523/brightness
+```
+
+```bash
+curl -s -H 'Content-Type: application/json' -d '{"level":100}' http://127.0.0.1:8523/brightness
+```
+
+### 8.5 Framebuffer and refresh
+
+```bash
+curl -s http://127.0.0.1:8523/framebuffer -o screen.png
+```
+
+Expected: `screen.png` matches the display.
+
+```bash
+curl -s -X POST http://127.0.0.1:8523/refresh
+```
+
+Expected: the display looks the same (full redraw of identical content), `"bytes":307206`.
+
+### 8.6 Unplug and replug
+
+1. Unplug the USB cable. Expected log within about 1 s: `device hung up; reconnecting`, then `cannot open ...` (retrying).
+2. While unplugged, send the green field to a new position (`x=200&y=300`). Expected: after 5 s, HTTP 503.
+3. Plug the cable back in. Expected:
+   - the log shows `connected to ...`,
+   - the white power-up screen disappears,
+   - the full picture appears at once, including the change from step 2.
+
+If the device comes back under a different name (`ttyACM1`), the daemon keeps retrying the old path. In that case use the `/dev/serial/by-id/...` path from §1.
+
+### 8.7 Splash screen
+
+Stop the daemon and start it with the splash (replace the device path):
+
+```bash
+./target/release/lcdd --initial-power splash /dev/ttyACM0
+```
+
+Expected:
+- the white power-up screen disappears, then the whole splash screen appears at once (about 1.25 s after start, no partly drawn frame),
+- `curl -s http://127.0.0.1:8523/status` shows `"power":"on"`,
+- after unplug and replug, the splash appears again,
+- the first image sent with `curl` (§8.2) replaces only its rectangle; the rest of the splash stays.
+
+### 8.8 Power off in the dark (DESIGN §10.5)
+
+Check in a dark room; the backlight glow of a black screen is hard to see in daylight.
+
+1. Start the daemon with the default `--initial-power first-image`. Expected: after the white power-up screen, the display is completely dark (no backlight glow).
+2. Send an image (§8.2). Expected: the image appears.
+3. Switch off:
+   ```bash
+   curl -s -H 'Content-Type: application/json' -d '{"on": false}' http://127.0.0.1:8523/power
+   ```
+   Expected: completely dark.
+4. While off, change the brightness:
+   ```bash
+   curl -s -H 'Content-Type: application/json' -d '{"level": 80}' http://127.0.0.1:8523/brightness
+   ```
+   Expected: still completely dark.
+5. Switch on, then off again:
+   ```bash
+   curl -s -H 'Content-Type: application/json' -d '{"on": true}' http://127.0.0.1:8523/power
+   ```
+   ```bash
+   curl -s -H 'Content-Type: application/json' -d '{"on": false}' http://127.0.0.1:8523/power
+   ```
+   Expected: on at 80 % brightness, then completely dark.
+6. Unplug and replug the USB cable while the display is off. Expected: white power-up screen, then completely dark.
+
+### 8.9 What to report
+
+- The daemon log.
+- The JSON responses with `bytes` and `ms` from §8.2 and §8.3.
+- Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).

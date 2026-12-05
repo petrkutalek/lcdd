@@ -1,0 +1,99 @@
+//! Raw serial port access (termios via rustix, no unsafe code).
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::termios::{
+    ControlModes, OptionalActions, QueueSelector, SpecialCodeIndex, ioctl_tiocexcl, tcdrain, tcflush, tcgetattr,
+    tcsetattr,
+};
+
+/// Nominal baud rate used by the Python implementation (irrelevant for CDC ACM throughput).
+const BAUD: u32 = 115_200;
+/// Read timeout in tenths of a second (termios VTIME).
+const READ_TIMEOUT_DS: u8 = 10;
+
+pub struct Port {
+    file: File,
+}
+
+impl Port {
+    pub fn open(path: &Path) -> io::Result<Port> {
+        // O_NONBLOCK only for open(): without CLOCAL set yet, open() could wait for carrier
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags((OFlags::NOCTTY | OFlags::NONBLOCK).bits() as i32)
+            .open(path)?;
+
+        // refuse a second opener (other process using the same display)
+        ioctl_tiocexcl(&file)?;
+
+        let mut t = tcgetattr(&file)?;
+        t.make_raw();
+        t.control_modes |= ControlModes::CLOCAL | ControlModes::CREAD | ControlModes::CRTSCTS;
+        t.set_speed(BAUD)?;
+        // read() returns after at least 1 byte or after the timeout
+        t.special_codes[SpecialCodeIndex::VMIN] = 0;
+        t.special_codes[SpecialCodeIndex::VTIME] = READ_TIMEOUT_DS;
+        tcsetattr(&file, OptionalActions::Now, &t)?;
+
+        // back to blocking I/O
+        let flags = fcntl_getfl(&file)?;
+        fcntl_setfl(&file, flags - OFlags::NONBLOCK)?;
+
+        tcflush(&file, QueueSelector::IOFlush)?;
+        Ok(Port { file })
+    }
+
+    pub fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+        self.file.write_all(data)
+    }
+
+    /// Writes `data` in pieces of at most `chunk` bytes (one write() call each).
+    pub fn write_chunked(&mut self, data: &[u8], chunk: usize) -> io::Result<()> {
+        for piece in data.chunks(chunk) {
+            self.file.write_all(piece)?;
+        }
+        Ok(())
+    }
+
+    /// Blocks until the driver has handed all written data to the device.
+    pub fn drain(&self) -> io::Result<()> {
+        tcdrain(&self.file)?;
+        Ok(())
+    }
+
+    /// Reads up to `buf.len()` bytes; stops early on timeout. Returns the number of bytes read.
+    pub fn read_timeout(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut filled = 0;
+        while filled < buf.len() {
+            let n = self.file.read(&mut buf[filled..])?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        Ok(filled)
+    }
+
+    pub fn flush_input(&self) -> io::Result<()> {
+        tcflush(&self.file, QueueSelector::IFlush)?;
+        Ok(())
+    }
+
+    /// True if the device has gone away (hang-up or error on the descriptor).
+    /// Does not block and sends nothing to the device.
+    pub fn hung_up(&self) -> bool {
+        let mut fds = [PollFd::new(&self.file, PollFlags::empty())];
+        let zero = Timespec { tv_sec: 0, tv_nsec: 0 };
+        match poll(&mut fds, Some(&zero)) {
+            Ok(_) => fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL),
+            Err(_) => true,
+        }
+    }
+}

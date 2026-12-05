@@ -1,0 +1,613 @@
+# lcdd: design and technical analysis
+
+## 1. Scope
+
+**In scope**
+- Display on/off and brightness.
+- Drawing a PNG or JPEG image into a rectangle `x, y, w, h`, with alpha compositing.
+- Filling a rectangle with one color, redrawing the whole display, reading back the content as PNG.
+- Built-in splash screen at start.
+- Reconnect after the device is unplugged.
+- MCP access for LLM clients through the separate bridge `lcdd-mcp`.
+
+**Out of scope**
+- Port autodetection.
+- Runtime orientation changes.
+- Image scaling.
+- Configuration files and environment variables.
+- Other commands of the display (clear, reset, mirror, pixel lists).
+
+### Decisions
+
+| Topic | Decision |
+|---|---|
+| Serial device | given as a positional CLI argument, never autodetected |
+| Configuration | command line only |
+| Default listen address | `127.0.0.1:8523` |
+| Concurrency model | std threads, `tiny_http`; no tokio (rationale in §9) |
+| Orientation | compile-time constant **portrait** (measured: same throughput as landscape, §10.2) |
+| Write mode | header in its **own `write()`**, payload in chunks of `width·8` bytes, as in Python. Combined writes are not drawn by the device (§10.3) |
+| Per-command overhead `C` | compile-time constant **32 B** (measured ≈ 27 B incl. header with split writes, §10.2) |
+| `wait` timeout | **5 s** (full frame takes 1.25 s) |
+| Rectangle outside the display | `400` |
+| Image size ≠ `w`×`h` | `422`, no scaling |
+| `/image` completion | `wait=1` by default (answer after the data reached the device) |
+| MCP | only as a separate bridge `lcdd-mcp` (MCP over stdio ↔ the daemon's REST API); the daemon itself has no MCP code path and no `/mcp` endpoint (§11) |
+| Power after start | `--initial-power off\|on\|first-image\|splash`, default `first-image` (screen off until the first `/image` or `/fill` is drawn) |
+| Splash screen | built into the binary (`include_bytes!`, `assets/splash.png`), shown with `--initial-power splash`; no file access at runtime |
+
+## 2. Hardware
+
+| Property | Value |
+|---|---|
+| Panel | 320×480 IPS, RGB565 |
+| Interface | USB CDC ACM (`/dev/ttyACM*`), VID `0x1a86`, PID `0x5722`, serial `USB35INCHIPSV2` |
+| Identification | HELLO reply `01 01 01 01 01 01`, i.e. sub-revision `USBMONITOR_3_5` |
+| Line settings | 115200 Bd, 8N1, RTS/CTS (as in the Python implementation) |
+
+With CDC ACM the baud rate set on the host does not limit throughput: data travels as USB bulk transfers. The real throughput is limited by the device firmware and is measured with `lcdd bench`.
+
+## 3. Protocol (rev. A)
+
+Source: `library/lcd/lcd_comm_rev_a.py`, `lcd_comm.py` and `serialize.py` from turing-smart-screen-python.
+
+### 3.1 Command header
+
+![command header](command-header.svg)
+
+Every command starts with 6 bytes:
+- four 10-bit coordinates `x, y, ex, ey`, packed big-endian into 40 bits,
+- one command code byte.
+
+Coordinates are logical, i.e. relative to the current orientation. `ex` and `ey` are inclusive.
+
+### 3.2 Commands used
+
+| Command | Code | Encoding | Example (hex) |
+|---|---|---|---|
+| HELLO | 69 | 6× `0x45` | `45 45 45 45 45 45` → reply `01×6` |
+| SCREEN_OFF | 108 | header, coords 0 | `00 00 00 00 00 6C` |
+| SCREEN_ON | 109 | header, coords 0 | `00 00 00 00 00 6D` |
+| SET_BRIGHTNESS | 110 | `x = 255·(100−level)/100`; 0 = brightest, 255 = darkest | 50 %: `1F C0 00 00 00 6E` |
+| SET_ORIENTATION | 121 | 16 B: header, `orientation+100`, width BE, height BE, zero padding | portrait: `00 00 00 00 00 79 64 01 40 01 E0 00 00 00 00 00` |
+| DISPLAY_BITMAP | 197 | header `x0,y0,x1,y1`, then `w·h·2` bytes RGB565 LE, row-major | full screen: `00 00 04 FD DF C5` + 307 200 B |
+
+Orientation values: `PORTRAIT=0`, `REVERSE_PORTRAIT=1`, `LANDSCAPE=2`, `REVERSE_LANDSCAPE=3`. The Python implementation defaults to PORTRAIT in every place. The orientation the panel has after power-up cannot be read from the code, so lcdd sends `SET_ORIENTATION` at start and after every reconnect.
+
+Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
+
+### 3.3 Properties relevant to the design
+
+1. **No acknowledgements.** The device answers only HELLO. Nothing confirms that a bitmap was drawn.
+2. **Commands must not interleave with bitmap payload.** The Python code prevents that with a mutex around its queue. In lcdd a single thread owns the port, so interleaving cannot happen by construction.
+3. **Write pattern.** The Python code writes the header on its own and the payload in chunks of `display_width·8` bytes. Over USB the byte stream is the same as with one combined write, and `lcdd bench` measures equal timings for large transfers (combined is about twice as fast for tiny ones, §10.2). The device nevertheless does not draw combined writes: a filmed benchmark run shows no change during all combined cases (§10.3). lcdd therefore writes the header on its own and the payload in chunks, like Python.
+4. **Python drops the alpha channel** without compositing. lcdd composites onto the current framebuffer, so transparent PNGs draw correctly.
+5. **Brightness:** Python computes `int(255 - level/100*255)` in floating point. That gives 203 for level 20, where the exact value is 204. lcdd uses exact integer arithmetic.
+6. **Orientation and throughput:** the amount of data is the same in every orientation (`w·h·2` bytes plus 6 bytes of header). Measured: 246.9 kB/s in portrait and 246.0 kB/s in landscape, no difference (§10.2).
+7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the orientation before `SCREEN_OFF` at init, and brightness only while the screen is on.
+8. **Unused commands.** The Python code also defines CLEAR (white, portrait only), RESET (the device re-enumerates), TO_BLACK (untested) and SET_MIRROR. DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used.
+
+## 4. Architecture
+
+![architecture](architecture.svg)
+
+### 4.1 Two framebuffers
+
+| Buffer | Owner | Meaning |
+|---|---|---|
+| **desired FB** | shared, `Mutex` | content clients want on the display; every change increments `write_gen` |
+| **panel FB** | serial worker only | content that is on the panel; has a `valid` flag |
+
+### 4.2 Serial worker loop
+
+1. Wait on a `Condvar` until there is work: a new `write_gen`, a refresh, an invalid panel FB (after a (re)connect), or a power or brightness state that differs from what was last sent. While idle, check the port for hang-up once per second.
+2. Under the lock: note `write_gen`, the power state and the brightness, diff the desired FB against the panel FB, copy the pixels of the resulting rectangles (§5), unlock. The diff covers the whole screen (153 600 `u16` comparisons), so no dirty-region bookkeeping is needed. If the panel FB is invalid, every pixel counts as changed.
+3. Without the lock, send the flush in the order of §4.4: `SCREEN_OFF` if needed, the rectangles, `tcdrain()`, `SCREEN_ON` and brightness if needed, `tcdrain()`. Bitmaps are sent whatever the power state; the panel keeps pixels sent while it is off. HTTP handlers are never blocked for the duration of a serial transfer.
+4. Update the panel FB, set `flushed_gen` to the noted `write_gen`, update the statistics and wake the HTTP handlers waiting for it. A write error instead marks the port as disconnected (§4.3).
+
+The REST handlers do not touch the framebuffers directly. They call a small service layer (`Service` in `src/service.rs`).
+
+### 4.3 Consequences
+
+- **Coalescing.** When clients write faster than the port can transfer, intermediate states are skipped and only the latest content is sent.
+- **Diff after quantization.** Changes that disappear in RGB565, such as JPEG noise in the low bits, are not sent.
+- **Recovery.** Two things count as a disconnect: a write error, and a hang-up on the descriptor. The hang-up is checked with `poll()` every second while idle, without sending anything to the device. A disconnect marks the panel FB as invalid. The worker then tries to reopen the same device path once per second. After it succeeds it sends HELLO, the orientation and `SCREEN_OFF`, then runs a normal flush: a full redraw from the desired FB, and `SCREEN_ON` followed by the brightness if the power state is on. Clients can keep posting images while the device is disconnected; with `wait=1` they get `503` after the timeout.
+- **Start.** The desired FB is filled with `--background`. The panel FB starts invalid, so the first flush sends a full frame. Power handling is in §4.4.
+
+### 4.4 Power states
+
+![power states](power-states.svg)
+
+When USB is connected, the display powers up showing a white screen. At INIT the daemon sends HELLO, `SET_ORIENTATION` and `SCREEN_OFF` (in this order, §3.3 item 7), and then goes to the state chosen by `--initial-power`:
+
+| Mode | Behavior |
+|---|---|
+| `first-image` (default) | the screen stays off until the first `/image` or `/fill` has been flushed, then it turns on; the first visible content is `--background` plus that drawing |
+| `off` | the screen stays off until `POST /power {"on": true}`; images are stored in the desired FB |
+| `on` | the screen turns on at once, showing `--background` |
+| `splash` | the built-in splash screen is put into the desired FB before the worker starts, and the screen turns on after the first flush has drawn it. Client drawings replace it where they cover it (only changed regions are sent). `--background` is not visible, because the splash covers the whole display |
+
+Further rules:
+- `POST /power` overrides the state at any time.
+- After a reconnect, the device again shows a white screen. The daemon goes through INIT again and then returns to the state it had before the disconnect, not to `--initial-power`.
+
+**Turning on without visible artifacts.** `lcdd probe` showed on the real device that a bitmap sent while the screen is off is kept and appears after `SCREEN_ON`. The worker therefore orders every flush like this:
+
+1. `SCREEN_OFF`, if the screen should be off and is not.
+2. All rectangles, then `tcdrain()`.
+3. `SCREEN_ON`, if the screen should be on and is not.
+4. Brightness, if the screen is on and the level changed or is unknown (after a reconnect), then `tcdrain()`.
+
+A newly visible screen therefore always shows a complete frame. This covers the first image, `POST /power` and the redraw after a reconnect.
+
+While the screen is off, only bitmaps follow `SCREEN_OFF` (§3.3). `POST /brightness` while off stores the level and returns at once; the level is sent right after the next `SCREEN_ON`. The two commands (12 B) are sent within about 0.25 ms of each other.
+
+The probe also showed that brightness 0 % is fully dark, so it looks the same as off. The fallbacks considered before the probe (switching on at brightness 0 and then drawing, or switching on and then drawing) are not needed.
+
+`GET /status` reports `power` as `"on"`, `"off"` or `"off-until-image"`.
+
+### 4.5 Splash screen
+
+`assets/splash.svg` is the source; `assets/splash.png` (exactly 320×480, 12 kB) is embedded in the binary with `include_bytes!` (`constants::SPLASH_PNG`). It goes through the normal image path (decoder, desired FB, diff), so the worker draws it while the screen is off and then sends `SCREEN_ON`. The display shows no white or black phase between INIT and the splash. A full frame takes about 1.25 s.
+
+The splash stays in the desired FB until a client draws over it, so it is also redrawn after a reconnect. A unit test checks that the PNG decodes to the display size; a wrong size would otherwise stop the daemon at start with an error.
+
+To change the splash, edit the SVG, render it to a 320×480 PNG with any SVG renderer and rebuild, for example:
+
+```bash
+rsvg-convert -w 320 -h 480 assets/splash.svg -o assets/splash.png
+```
+
+The SVG uses the fonts Inter and JetBrains Mono (both SIL Open Font License); a renderer without them substitutes other fonts. RGB565 has 32/64/32 levels per channel, so flat colors look best; gradients show bands.
+
+## 5. Diff → rectangles
+
+![diff](diff-rects.svg)
+
+Cost model: `cost(rect) = C + 2·w·h` bytes, where `C` is the fixed cost of one command expressed in bytes. It covers the 6-byte header plus the firmware's per-command time, multiplied by the throughput. `C` is a constant in the code, measured with `lcdd bench`.
+
+1. **Row spans:** for every row, find the first and last changed pixel.
+2. **Bands:** join consecutive changed rows into bands with x range `[min x0, max x1]`.
+3. **Column-gap split:** inside a band, split at any run of unchanged columns wider than `C / (2·h)`.
+4. **Merge:** greedily merge neighbouring rectangles when `cost(bbox) ≤ cost(a) + cost(b)`.
+5. **Cap:** if there are more than `MAX_RECTS` rectangles, use one rectangle per band instead; if there are still too many, a single bounding box. The merge in step 4 is skipped when there are more than `4·MAX_RECTS` pieces, to bound its quadratic cost.
+
+The algorithm is a pure function, `diff(desired, panel) -> Vec<Rect>`, and is unit-tested separately.
+
+## 6. HTTP API
+
+Client-facing reference: [API.md](API.md), and [openapi.yaml](openapi.yaml) (OpenAPI 3.1). This section adds the design reasons.
+
+| Method | Path | Request | Success response |
+|---|---|---|---|
+| `GET` | `/status` | – | `200` JSON: `connected, sub_revision, width, height, orientation, power` (`on` / `off` / `off-until-image`), `brightness, stats` |
+| `POST` | `/power` | `{"on": bool}` | `200` JSON status |
+| `POST` | `/brightness` | `{"level": 0..100}` | `200` JSON status |
+| `POST` | `/image?x=&y=&w=&h=[&wait=0\|1]` | body = raw PNG or JPEG, `Content-Type: image/png` or `image/jpeg` | `200` draw result, or `202` with `wait=0` |
+| `POST` | `/fill[?wait=0\|1]` | `{"x","y","w","h","color":"RRGGBB"}` | `200` draw result, or `202` with `wait=0` |
+| `POST` | `/refresh[?wait=0\|1]` | – | `200` draw result; panel FB invalidated, full redraw |
+| `GET` | `/framebuffer` | – | `200` `image/png` of the desired FB |
+
+Request rules:
+- JSON bodies require `Content-Type: application/json`.
+- `/image` requires `image/png` or `image/jpeg`. The format itself is detected from the magic bytes; a body that is neither format gets `415`.
+- Requiring these content types makes browsers send a CORS preflight, which the daemon does not answer, so a web page cannot post to it (CSRF).
+- Requests carrying an `Origin` header (sent by browsers) and requests whose `Host` is not an IP literal or `localhost` (DNS rebinding) are refused with `403`.
+- Query parameters are strict: unknown or duplicated parameters get `400`.
+
+`POST /power` and `POST /brightness` always wait until the command has been sent (up to the timeout) and then return the status.
+
+Draw result:
+
+```json
+{"flushed": true, "flush": {"rects": 2, "bytes": 2444, "ms": 10.1}}
+```
+
+`flush` describes the flush that carried the change. Several requests may have been coalesced into it. With `wait=0` the response is `{"flushed": false, "flush": null}`.
+
+Status:
+
+```json
+{"connected": true, "sub_revision": "USBMONITOR_3_5", "width": 320, "height": 480,
+ "orientation": "portrait", "power": "on", "brightness": 50,
+ "stats": {"flushes": 12, "commands": 30, "bytes": 401234, "connects": 1,
+           "last_flush": {"rects": 1, "bytes": 2406, "ms": 9.8}}}
+```
+
+### Error codes
+
+| Code | Cause |
+|---|---|
+| `400` | malformed parameters or JSON; rectangle empty or outside the display |
+| `403` | `Origin` header present, or `Host` not local |
+| `404` / `405` | unknown path or method (`405` carries `Allow`) |
+| `413` | body larger than `--max-body` |
+| `415` | wrong `Content-Type`, or body is neither PNG nor JPEG |
+| `422` | image cannot be decoded, or its size is not `w`×`h` |
+| `503` | `wait=1` timed out (device disconnected or too slow); the content stays in the desired FB |
+
+### 6.1 `wait` semantics
+
+| | `wait=1` (default) | `wait=0` |
+|---|---|---|
+| Response sent | after the worker has written and drained the data that contains this change | right after the desired FB was updated |
+| Client learns | data left the host (bytes, rects, time) | the request was accepted |
+| Fast senders | throttled: natural backpressure | intermediate states coalesced |
+| Device disconnected | `503` after the timeout | `202`, no signal |
+
+`tcdrain()` returns once the cdc-acm driver has completed its write transfers, which means the device accepted the data over USB. Whether the pixels are actually on the panel cannot be known, because the protocol has no acknowledgement. The timeout is 5 s. A full frame takes 1.25 s, so the timeout leaves 4× margin.
+
+## 7. Command line
+
+```
+lcdd [--listen ADDR:PORT] [--brightness 0..100] [--background RRGGBB]
+     [--initial-power off|on|first-image|splash] [--max-body BYTES] <DEVICE>
+lcdd bench [--brightness 0..100] <DEVICE>
+lcdd probe [--brightness 0..100] <DEVICE>
+```
+
+`bench` and `probe` are compiled only with the cargo feature `hw-tools` (`cargo build --release --features hw-tools`). The parser accepts the subcommands in every build; without the feature, `lcdd` reports how to rebuild and exits with code 2. Leaving them out makes the default `lcdd` 34 kB smaller (966 712 B instead of 1 001 144 B) and keeps code that writes test patterns to the device out of production builds.
+
+The parser uses std only. Unknown options, duplicated options, missing or out-of-range values and a missing `<DEVICE>` all end the program with exit code 2.
+
+## 8. Security
+
+- The daemon listens on loopback by default.
+- The serial device is opened with `O_NOCTTY` and `TIOCEXCL`, so a second process cannot open it.
+- Limits: request body (`--max-body`), image dimensions and decoder allocations (`image::Limits`: at most 320×480 and 16 MiB), and coordinate checks with overflow-free arithmetic.
+- Browser protection: `Origin` and `Host` checks, plus required content types (§6).
+- No `unsafe` in lcdd. termios goes through the safe `rustix` API.
+- No file access at runtime. That allows the strict systemd sandbox shown in the README:
+  - `ProtectSystem=strict`,
+  - `DevicePolicy=closed` with `DeviceAllow=char-ttyACM rw` (`PrivateDevices=yes` would hide the tty),
+  - `IPAddressAllow=localhost`,
+  - `SystemCallFilter=@system-service`,
+  - `MemoryDenyWriteExecute=yes`.
+- The process command line is readable by every local user (`/proc/<pid>/cmdline`, unless `/proc` is mounted with `hidepid`). The current options contain no secrets.
+
+## 9. Dependencies and why no tokio
+
+| Crate | Purpose |
+|---|---|
+| `rustix` (`termios`, `fs`, `event`) | raw tty setup, `tcdrain`, `TIOCEXCL`, `poll` for hang-up detection |
+| `tiny_http` | HTTP/1.1 server, thread based |
+| `image`, features `png` and `jpeg` only | decoding |
+| `serde`, `serde_json` | JSON bodies |
+
+The daemon serves one serial port and a few clients. The bottleneck is the serial transfer. Both serial writes and image decoding block, so an async runtime would hand them to `spawn_blocking` anyway, while pulling in dozens of crates (tokio, hyper, http, tower, mio, …). Std threads with `Mutex` and `Condvar` cover the same design with far fewer dependencies.
+
+### 9.1 Release profile
+
+`Cargo.toml` builds small binaries:
+
+```toml
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+```
+
+Measured with Rust 1.97 on x86_64 (decode = median time of `POST /image?wait=0` with a full-screen 320×480 PNG: receive, decode, write to the framebuffer):
+
+| Profile | `lcdd` | `lcdd-mcp` | decode |
+|---|---:|---:|---:|
+| cargo default | 2 131 424 B | 960 568 B | 1.49 ms |
+| `strip` | 1 610 688 B | 702 832 B | – |
+| + `lto`, `codegen-units = 1` | 1 380 696 B | 546 840 B | – |
+| + `opt-level = "s"` (used) | 1 080 016 B | 479 696 B | 1.89 ms |
+| + `panic = "abort"` | 1 007 656 B | 450 792 B | 2.00 ms |
+| `opt-level = "z"` instead of `"s"`, with `panic = "abort"` | 1 032 280 B | 445 952 B | 2.30 ms |
+
+- The table was measured with bench and probe built in and with the MCP endpoint still in the daemon. Current default build: `lcdd` 966 712 B (1 001 144 B with `--features hw-tools`), `lcdd-mcp` 480 120 B.
+- The slower decode is negligible next to the serial transfer (1.25 s for a full frame).
+- `opt-level = "z"` makes `lcdd` larger and slower than `"s"`.
+- `panic = "abort"` is not used: a panic would end the whole process, and the display content would be lost on the restart by systemd. With unwinding, a panic in an HTTP handler fails only that request (`500`); the thread keeps serving. A panic in the serial worker ends the process with exit code 1, because without the worker no request could complete; systemd then restarts the daemon.
+
+## 10. Measurement: `lcdd bench`
+
+For each orientation (portrait 320×480, landscape 480×320) and each write mode, the benchmark sends a series of bitmaps of fixed size. It times each series from the first write to the final `tcdrain()`.
+
+| Case | Size | Count |
+|---|---|---|
+| full frame | W×H | 6 |
+| strip | W×32 | 20 |
+| strip | W×4 | 100 |
+| block | 32×32 | 150 |
+| block | 8×8 | 400 |
+| pixel | 1×1 | 1000 |
+
+Write modes:
+- **split**: header in its own `write()`, payload in `W·8`-byte chunks (Python behavior),
+- **combined**: header and payload in one `write()`.
+
+Two estimates are printed per mode:
+
+- **fit**: least-squares fit of `time/op = a + b·bytes/op`. Throughput is `1/b`, the per-command time is `a`, the overhead is `C = a/b` bytes.
+- **direct**: throughput from the full frames, per-command time from the 1×1 case minus its transfer time.
+
+What the results decided:
+
+| Constant | Derived from |
+|---|---|
+| `C` (per-command overhead) | per-command time × throughput, from the faster write mode |
+| orientation | the faster of portrait and landscape; if both are equal, portrait |
+| write mode | split vs combined |
+| `wait` timeout | full-frame time with margin |
+
+### 10.1 `lcdd probe`
+
+The probe runs interactive checks. The user watches the display and answers each question, and a summary is printed at the end.
+
+| Step | Action | Question | Decides |
+|---|---|---|---|
+| 0 | `SCREEN_ON`, brightness, portrait, blue frame | is it blue? | sanity check |
+| 1 | `SCREEN_OFF` | dark, lit black, or unchanged? | whether off really means off |
+| 2a | red frame while off | still looks off? | whether drawing while off is invisible |
+| 2b | `SCREEN_ON` | red, blue, white or other? | red: bitmaps sent while off are kept, so turning on shows a complete frame (§4.4) |
+| 3 | blue frame at brightness 0 % | dark or dim? | brightness 0 % = off? |
+| 4 | yellow frame, header separate, payload in one `write()` | yellow? | whether payload chunking is needed |
+| 5 | green frame, header + payload in one `write()` | green? | whether the header must be a separate write (run last; may need a replug) |
+
+### 10.2 Results (UsbMonitor 3.5", 2026-12-05)
+
+Benchmark (bytes include the 6-byte header):
+
+| Case | split ms/op | combined ms/op | kB/s |
+|---|---|---|---|
+| full frame 320×480 | 1244 | 1257 | 245–247 |
+| strip W×32 (portrait) | 84.9 | 85.5 | 240–241 |
+| strip W×4 (portrait) | 10.24 | 10.25 | 250 |
+| block 32×32 | 8.28 | 8.19 | 248–251 |
+| block 8×8 | 0.571 | 0.571 | 235 |
+| pixel 1×1 | 0.118 | 0.062 | 68 / 128 |
+
+Landscape gave the same numbers within ±1 %.
+
+Evaluation:
+- **Throughput ≈ 246 kB/s.** One pixel costs 8.1 µs and a full frame 1.25 s. The nominal 115200 Bd would be 11.5 kB/s, so the baud rate setting has no effect.
+- **Orientation:** no difference, so the daemon uses portrait.
+- **Write mode:** the timings are the same for large transfers. For 1×1 the combined write takes half the time, because each extra `write()` costs about 0.056 ms. The benchmark only measures timing, not whether the device drew anything. See §10.3.
+- **Per-command overhead:** the least-squares "fit" values (38–161 B) are dominated by noise in the full-frame cases and are not used. Direct estimate for split writes, which the daemon uses: 1×1 takes 0.118 ms, of which 8 B of transfer is 0.0325 ms, leaving 0.085 ms ≈ 21 B. With the 6-byte header, `C ≈ 27 B`; the code uses **32 B**.
+- If the firmware has an input buffer of a few kB, the 1×1 case (8 kB in total) could hide processing time. The 8×8 case (53 kB) gives the same result, so the effect is small. A wrong `C` costs at most a few tens of bytes per rectangle.
+
+Probe:
+
+| Check | Result |
+|---|---|
+| `SCREEN_OFF` | backlight fully off |
+| bitmap while off | not visible while off, shown after `SCREEN_ON` (kept) |
+| brightness 0 % | dark |
+| HELLO latency | 0.1 ms; the 5 s in the Python log came from its `Reset()` |
+
+### 10.3 Write pattern: combined writes are not drawn
+
+First daemon test on real hardware:
+- Nothing was drawn. Power and brightness (6-byte commands) worked.
+- The daemon wrote header and payload in one `write()` at the time.
+
+In `lcdd probe` steps 4 and 5, run afterwards, all three write patterns were reported as drawing a full frame:
+- header separate, payload in chunks (steps 0–3, Python),
+- header separate, payload in one `write()` (step 4),
+- header and payload in one `write()` (step 5).
+
+At that point the conclusion was that the write pattern was not the cause, and that the display had frozen during the preceding `lcdd bench` run. The filmed benchmark below disproves the freeze: the device ignores combined writes.
+
+Second benchmark run (2026-12-05 12:42): the display stopped changing after the split-mode cases, while the benchmark process kept running.
+
+Third run (12:50), filmed (55 s video, analyzed frame by frame at 1 fps):
+
+| Video time | Benchmark phase | Display |
+|---|---|---|
+| 0–9 s | portrait, split, full frames | red/yellow frames drawn top to bottom |
+| 9–12 s | portrait, split, strips and blocks | green, cyan, blue, red drawn as expected |
+| 13–24 s | **portrait, combined, all cases** (≈ 11.8 s by the timings) | **unchanged**: split end state (red, green 8×8 band, blue 1×1 line) |
+| 25 s | landscape: `SET_ORIENTATION` + black frame (split) | drawing resumes |
+| 25–39 s | landscape, split, all cases | drawn as expected (bands appear vertical, landscape seen in portrait) |
+| 39–51 s | **landscape, combined, all cases** | **unchanged** |
+| 52–53 s | final portrait black frame (split) | drawn |
+
+Findings:
+- No combined write was drawn in any orientation or case: not full frames, strips, blocks or pixels.
+- The device did not hang. The next split command after each combined phase was drawn normally. This matches the timings: the combined cases took as long as the split ones, so the device consumed the data at the full rate.
+- The first daemon test (combined writes at the time, nothing drawn) fits the same picture.
+- One observation does not fit: probe step 5 (one combined full frame, green) was reported as drawn. It is not resolved. Possibly the device state before that write differed.
+
+**Decision:** the daemon uses the split pattern only: header in its own `write()`, payload in chunks of `width·8` bytes. The combined results in `lcdd bench` measure timing only; the device does not draw that data.
+
+### 10.4 Daemon on real hardware (2026-12-05)
+
+All checks of HW-TESTING §8 passed:
+
+| Step | Result |
+|---|---|
+| start | white power-up screen dark at once (see the correction below); first flush = brightness (6 B) + background frame (307 206 B) while off, 1246 ms (before the fix of §10.5, which no longer sends the brightness while off) |
+| first image 320×480 | complete frame shown at once on `SCREEN_ON`; 307 212 B (frame + `SCREEN_ON`) |
+| field 100×20 | 1 rect, 4 006 B, 16.2 ms (247 kB/s) |
+| box 120×40 with alpha | 1 rect, 9 606 B, 39.3 ms; transparency composited |
+| fill 320×20 | 1 rect, 12 806 B |
+| power off / image / power on | drawn while off, shown complete on power on; `SCREEN_ON` 0.12 ms |
+| repeated power on | no command sent (0 B) |
+| brightness 10 % / 100 % | 6 B each, ~0.1 ms |
+| `/framebuffer` | identical to the panel |
+| `/refresh` | 307 206 B, 1245 ms |
+| unplug / replug | hang-up detected, reopen retried, reconnected |
+
+Correction: in the later check of §10.5, the backlight was lit after start (black screen, not dark).
+
+Known gap: the protocol has no acknowledgement, so the daemon cannot notice if the device ignores data, as it ignores combined writes (§10.3). With split writes this was not observed.
+
+Typical update times at 246 kB/s: a 100×20 text field (4 kB) takes 16 ms, a 320×60 strip (38 kB) 156 ms.
+
+Step-by-step instructions: [HW-TESTING.md](HW-TESTING.md).
+
+### 10.5 Power off with the backlight lit (2026-12-05)
+
+Report: `POST /power {"on": false}` did not switch the display off completely; the backlight stayed lit. `lcdd probe` step 1 (a single `SCREEN_OFF`) did switch it off.
+
+Command sequences, recorded with the simulated display, and observations in the dark:
+
+| # | Sequence sent by the daemon (before the fix) | Backlight |
+|---|---|---|
+| 1 | start: HELLO, `SCREEN_OFF`, `SET_ORIENTATION`, `SET_BRIGHTNESS`, full bitmap | lit (black screen) |
+| 2 | then first image: bitmap, `SCREEN_ON`; then `POST /power off`: `SCREEN_OFF` only | lit |
+| 3 | then `SCREEN_ON`; `SET_BRIGHTNESS` (screen on); `SCREEN_OFF` | **off** |
+
+The `SCREEN_OFF` in rows 2 and 3 is the same 6-byte command; only the history differs. In row 2 the last `SET_BRIGHTNESS` had been sent while the screen was off, in row 3 while it was on. In the probe, brightness was always set while on. Which of the two commands after `SCREEN_OFF` in row 1 (orientation or brightness) switches the backlight on was not separated; the fix avoids both.
+
+Fix: orientation before `SCREEN_OFF` in INIT; brightness only while the screen is on, right after `SCREEN_ON` (§4.4). New sequences:
+
+| Event | Sent |
+|---|---|
+| start, `first-image` | HELLO, `SET_ORIENTATION`, `SCREEN_OFF`, full bitmap |
+| first image | bitmap, `SCREEN_ON`, `SET_BRIGHTNESS` |
+| `POST /power off` | `SCREEN_OFF` |
+| `POST /brightness` while off | nothing (stored) |
+| `POST /power on` | `SCREEN_ON`, `SET_BRIGHTNESS` (if changed) |
+
+The end-to-end test checks these sequences. Verified on the hardware (HW-TESTING §8.8, 2026-12-05): the backlight stays dark after start, after `POST /power off` and after a brightness change while off.
+
+## 11. MCP bridge (`lcdd-mcp`)
+
+![mcp](mcp.svg)
+
+The display is also available to LLM clients (Claude, GitHub Copilot, in-house clients) as an MCP (Model Context Protocol) server. MCP is not part of the daemon: the separate binary `lcdd-mcp` is a bridge that speaks MCP over stdio to the client and the REST API (§6) to the daemon.
+
+- The daemon keeps a single, plain REST interface; it contains no MCP code and has no `/mcp` endpoint.
+- The bridge runs as the client's own process, without access to the serial port. A fault in it cannot affect the daemon or the display state.
+- The bridge is optional: without it, nothing changes for REST clients.
+
+The server is stateless: tools only, no resources, prompts, sessions or server-initiated messages. No text rasterization: text is drawn by the client as a PNG and sent with `draw_image`.
+
+### 11.1 Interface
+
+The dispatcher (`src/mcp.rs`) works on the trait `Lcd`, defined in the same file; the types `Status`, `DrawResult` and `Error` come from `src/service.rs`:
+
+```rust
+pub trait Lcd: Send + Sync {
+    fn status(&self) -> Result<Status, Error>;
+    fn set_power(&self, on: bool) -> Result<Status, Error>;
+    fn set_brightness(&self, level: u8) -> Result<Status, Error>;
+    fn draw_image(&self, x: u16, y: u16, w: u16, h: u16, data: &[u8], wait: bool) -> Result<DrawResult, Error>;
+    fn fill_rect(&self, x: u16, y: u16, w: u16, h: u16, rgb: (u8, u8, u8), wait: bool) -> Result<DrawResult, Error>;
+    fn refresh(&self, wait: bool) -> Result<DrawResult, Error>;
+    fn screenshot_png(&self) -> Result<Vec<u8>, Error>;
+}
+```
+
+It is implemented by `HttpLcd` (`src/client.rs`), a client of the REST API, and by a mock in the unit tests of `src/mcp.rs`.
+
+`HttpLcd` maps the REST status codes to `Error`: `400` → `BadRequest`, `415` → `UnsupportedMedia`, `422` → `Unprocessable`, `503` → `Timeout`; any other status and connection failures → `Unavailable`. The bridge reports all of them as tool errors.
+
+### 11.2 Protocol
+
+Specification revision **2025-11-25** (current at the time of writing). The server also accepts **2025-06-18** and **2025-03-26**; the subset used here is the same in all three.
+
+Version negotiation (`initialize`): if the client's `protocolVersion` is supported, it is echoed; otherwise the server answers with `2025-11-25` and the client decides whether to continue.
+
+| Message | Answer |
+|---|---|
+| `initialize` | `protocolVersion`, `capabilities: {"tools": {"listChanged": false}}`, `serverInfo {name, title, version}`, `instructions` |
+| `ping` | `{}` |
+| `tools/list` | 7 tool definitions (no pagination) |
+| `tools/call` | tool result |
+| any notification (`notifications/initialized`, `notifications/cancelled`, …) | none |
+| a JSON-RPC response from the client | none |
+| other methods | error `-32601` |
+| unknown tool name | error `-32602` |
+| invalid JSON | error `-32700` |
+| batch (JSON array), `jsonrpc` ≠ `"2.0"`, `id` not a string or integer | error `-32600` |
+
+Batches were removed from the specification in 2025-06-18 and are refused for all revisions.
+
+Error placement follows the specification: errors in tool arguments (missing or unknown fields, values out of range, invalid base64, bad color) and execution errors (rectangle off the display, image size mismatch, timeout, daemon unreachable) are returned as a tool result with `isError: true` and a text message, so the model can correct the call. Only protocol errors (unknown method or tool, malformed message) are JSON-RPC errors.
+
+### 11.3 Tools
+
+| Tool | Arguments | Result | Annotations |
+|---|---|---|---|
+| `get_status` | – | status JSON as text | read-only |
+| `get_screenshot` | – | `image` content, `image/png`, base64: the desired FB, so the model can see the display | read-only |
+| `set_power` | `on: bool` | status | idempotent |
+| `set_brightness` | `level: 0..100` | status | idempotent |
+| `draw_image` | `x, y, w, h`, `data` (base64 PNG/JPEG), `wait` (default `true`) | draw result | destructive, idempotent |
+| `fill_rect` | `x, y, w, h`, `color` (`RRGGBB`), `wait` (default `true`) | draw result | destructive, idempotent |
+| `refresh` | `wait` (default `true`) | draw result | idempotent |
+
+- Input schemas are JSON Schema (2020-12, the default dialect) with `additionalProperties: false` and the display limits as `minimum`/`maximum`; the arguments are validated again on the server.
+- The same validation applies as in the REST API: the rectangle must fit on the display, and the image must be exactly `w`×`h`.
+- Results are text content holding the same JSON as the REST responses (§6).
+
+### 11.4 Bridge process
+
+```
+lcdd-mcp [--daemon ADDR:PORT]      (default 127.0.0.1:8523; also --help, --version)
+```
+
+- Reads newline-delimited JSON-RPC messages from stdin and writes one response per line to stdout. Empty lines are skipped; a line longer than 8 MiB ends the process with an error.
+- Logs only to stderr, because stdout carries the protocol.
+- Ends with exit code 0 when stdin is closed.
+- Forwards each tool call to the REST API through a minimal HTTP/1.1 client on `std::net::TcpStream` (one connection per call, `Connection: close`, `Content-Length` or chunked responses, 2 s connect timeout, 15 s I/O timeout, 16 MiB response limit).
+- Has no access to the serial port. If the daemon is not reachable, tool calls return `isError: true` and the bridge keeps running.
+- Built from the same cargo package (`src/bin/lcdd-mcp.rs`) as a second binary.
+
+### 11.5 Client configuration
+
+Claude Code:
+
+```bash
+claude mcp add lcd -- /usr/local/bin/lcdd-mcp --daemon 127.0.0.1:8523
+```
+
+Claude Desktop (`claude_desktop_config.json`) and other clients with the `mcpServers` format:
+
+```json
+{ "mcpServers": { "lcd": { "command": "/usr/local/bin/lcdd-mcp", "args": ["--daemon", "127.0.0.1:8523"] } } }
+```
+
+VS Code / GitHub Copilot (`.vscode/mcp.json`):
+
+```json
+{ "servers": { "lcd": { "type": "stdio", "command": "/usr/local/bin/lcdd-mcp", "args": ["--daemon", "127.0.0.1:8523"] } } }
+```
+
+An in-house client spawns `lcdd-mcp`, writes one JSON object per line and reads one line per request:
+
+```
+→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":false}},...}}
+→ {"jsonrpc":"2.0","method":"notifications/initialized"}
+→ {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fill_rect","arguments":{"x":0,"y":0,"w":320,"h":40,"color":"003366"}}}
+← {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"flushed\":true,\"flush\":{...}}"}]}}
+```
+
+The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the daemon's `--max-body` (default 4 MiB) applies to the decoded image, not to the base64 text.
+
+## 12. Source layout
+
+| File | Content | State |
+|---|---|---|
+| `src/lib.rs` | library crate shared by both binaries | done |
+| `src/main.rs` | `lcdd` binary: daemon, bench, probe | done |
+| `src/bin/lcdd-mcp.rs` | MCP bridge: stdio ↔ REST | done, e2e-tested |
+| `src/cli.rs` | argument parsing | done, tests |
+| `src/constants.rs` | fixed parameters (orientation, `C`, chunk size, timeouts, splash) | done |
+| `src/proto.rs` | command encoding, `Rect`, RGB565 | done, tests |
+| `src/serial.rs` | tty open/configure, write, drain, read with timeout, hang-up check | done |
+| `src/fb.rs` | framebuffer, alpha compositing | done, tests |
+| `src/diff.rs` | diff → rectangles | done, tests (incl. randomized coverage test) |
+| `src/worker.rs` | shared state, serial worker, power sequencing, reconnect | done |
+| `src/service.rs` | service layer (`Service`), types shared with the MCP bridge, color and image-format parsing | done, tests |
+| `src/http.rs` | REST routes, validation, Origin/Host checks | done, tests |
+| `src/mcp.rs` | MCP dispatcher, trait `Lcd`, tool definitions (used by `lcdd-mcp`) | done, tests (mock `Lcd`) |
+| `src/client.rs` | `HttpLcd`: `Lcd` over the REST API, minimal HTTP/1.1 client | done, tests |
+| `src/base64.rs` | base64 encode/decode for MCP image data | done, tests (RFC 4648 vectors) |
+| `src/bench.rs` | benchmark (feature `hw-tools`) | done |
+| `src/probe.rs` | interactive hardware checks (feature `hw-tools`) | done |
+| `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp` | done |
+| `assets/splash.svg`, `assets/splash.png` | splash screen source and the embedded PNG | done |
+| `docs/hero.png` | README picture: rendering of the module with the splash screen | done |
+| `docs/API.md`, `docs/openapi.yaml` | HTTP API reference for client authors and LLMs; OpenAPI 3.1 | done, validated |
+| `CHANGELOG.md` | release notes; the version is set in `Cargo.toml` | done |
+| `.github/workflows/release.yml` | release on version tags: lints, tests, static binaries for amd64, arm64 and armv7 | done, cross builds and e2e (amd64; arm64 and armv7 under qemu) checked locally |
+| `rustfmt.toml` | code formatting (`cargo fmt`, line width 120) | – |

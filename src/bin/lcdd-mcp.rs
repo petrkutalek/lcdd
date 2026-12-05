@@ -1,0 +1,99 @@
+//! lcdd-mcp: MCP server on stdio that forwards tool calls to a running lcdd daemon.
+//! One JSON-RPC message per line on stdin, responses on stdout, logs on stderr.
+
+use std::io::{self, BufRead, Read, Write};
+use std::net::SocketAddr;
+use std::process::ExitCode;
+
+use lcdd::client::HttpLcd;
+use lcdd::mcp;
+
+const USAGE: &str = "\
+usage: lcdd-mcp [--daemon ADDR:PORT]
+
+MCP server on stdio; forwards tool calls to the lcdd REST API.
+
+options:
+  --daemon ADDR:PORT     lcdd REST API address            (default 127.0.0.1:8523)
+  --help                 show this help
+  --version              show the version";
+/// Longest accepted input line: a full-screen PNG in base64 fits well below this.
+const MAX_LINE: u64 = 8 * 1024 * 1024;
+
+enum Command {
+    Run(SocketAddr),
+    Help,
+    Version,
+}
+
+fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
+    let mut addr = SocketAddr::from(([127, 0, 0, 1], 8523));
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--daemon" => {
+                let v = it.next().ok_or("--daemon: missing value")?;
+                addr = v.parse().map_err(|_| format!("--daemon: invalid address '{v}'"))?;
+            }
+            "-h" | "--help" => return Ok(Command::Help),
+            "-V" | "--version" => return Ok(Command::Version),
+            _ => return Err(format!("unknown argument '{a}'")),
+        }
+    }
+    Ok(Command::Run(addr))
+}
+
+fn main() -> ExitCode {
+    let addr = match parse_args(std::env::args().skip(1)) {
+        Ok(Command::Run(a)) => a,
+        Ok(Command::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Version) => {
+            println!("lcdd-mcp {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("lcdd-mcp: {e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    eprintln!("lcdd-mcp: forwarding to http://{addr}");
+    match run(&HttpLcd::new(addr)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("lcdd-mcp: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(lcd: &HttpLcd) -> io::Result<()> {
+    let stdin = io::stdin().lock();
+    let mut stdout = io::stdout().lock();
+    let mut reader = stdin.take(MAX_LINE);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        reader.set_limit(MAX_LINE);
+        let n = reader.read_until(b'\n', &mut line)?;
+        if n == 0 {
+            // EOF: the client closed stdin
+            return Ok(());
+        }
+        if line.last() != Some(&b'\n') && n as u64 == MAX_LINE {
+            return Err(io::Error::other("input line too long"));
+        }
+        let msg = line.trim_ascii();
+        if msg.is_empty() {
+            continue;
+        }
+        if let Some(resp) = mcp::handle_bytes(lcd, msg) {
+            // serde_json never emits raw newlines, so one response is one line
+            serde_json::to_writer(&mut stdout, &resp)?;
+            stdout.write_all(b"\n")?;
+            stdout.flush()?;
+        }
+    }
+}

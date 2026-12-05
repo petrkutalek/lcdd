@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 200" font-family="Menlo, Consolas, monospace" font-size="12">
+  <rect width="940" height="200" fill="#fff"/>
+  <text x="20" y="28" font-family="Helvetica, Arial, sans-serif" font-size="16" font-weight="bold">Rev. A command header: 6 bytes, four 10-bit coordinates + command code</text>
+  <g fill="#fff" stroke="#333">
+    <rect x="20" y="50" width="150" height="34"/><rect x="170" y="50" width="150" height="34"/>
+    <rect x="320" y="50" width="150" height="34"/><rect x="470" y="50" width="150" height="34"/>
+    <rect x="620" y="50" width="150" height="34"/><rect x="770" y="50" width="150" height="34" fill="#e8f1fb"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="95" y="72">x[9:2]</text><text x="245" y="72">x[1:0] y[9:4]</text>
+    <text x="395" y="72">y[3:0] ex[9:6]</text><text x="545" y="72">ex[5:0] ey[9:8]</text>
+    <text x="695" y="72">ey[7:0]</text><text x="845" y="72">cmd</text>
+    <text x="95" y="104">byte 0</text><text x="245" y="104">byte 1</text><text x="395" y="104">byte 2</text>
+    <text x="545" y="104">byte 3</text><text x="695" y="104">byte 4</text><text x="845" y="104">byte 5</text>
+  </g>
+  <text x="20" y="140">full screen:  00 00 04 FD DF C5   (x=0 y=0 ex=319 ey=479, cmd 197)</text>
+  <text x="20" y="160">              + 307 200 B RGB565 little-endian, row-major</text>
+  <text x="20" y="184">coordinates are logical (current orientation); ex/ey are inclusive</text>
+</svg>

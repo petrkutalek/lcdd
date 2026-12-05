@@ -1,0 +1,261 @@
+//! Command line parsing (std only). All configuration comes from here.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use crate::service::parse_rgb;
+
+pub const USAGE: &str = "\
+usage: lcdd [OPTIONS] <DEVICE>
+       lcdd bench [--brightness 0..100] <DEVICE>
+       lcdd probe [--brightness 0..100] <DEVICE>
+
+options:
+  --listen ADDR:PORT     HTTP listen address              (default 127.0.0.1:8523)
+  --brightness 0..100    brightness after start           (default 50)
+  --background RRGGBB    initial framebuffer color        (default 000000)
+  --initial-power MODE   display power after start        (default first-image)
+                           off          off until POST /power {\"on\": true}
+                           on           on at once, showing the background
+                           first-image  off until the first /image or /fill is drawn
+                           splash       on with the built-in splash screen
+  --max-body BYTES       max HTTP request body size       (default 4194304)
+  --help                 show this help
+  --version              show the version
+
+subcommands (only in builds with the cargo feature hw-tools):
+  bench   measure throughput and per-command overhead
+  probe   interactive checks of power-off and brightness behavior";
+
+/// Display power state the daemon establishes after start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialPower {
+    Off,
+    On,
+    FirstImage,
+    Splash,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct DaemonArgs {
+    pub device: PathBuf,
+    pub listen: SocketAddr,
+    pub brightness: u8,
+    pub background: (u8, u8, u8),
+    pub initial_power: InitialPower,
+    pub max_body: usize,
+}
+
+/// Arguments of the hardware tools (`bench`, `probe`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ToolArgs {
+    pub device: PathBuf,
+    pub brightness: u8,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    Daemon(DaemonArgs),
+    Bench(ToolArgs),
+    Probe(ToolArgs),
+    Help,
+    Version,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sub {
+    Daemon,
+    Bench,
+    Probe,
+}
+
+pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
+    let mut it = args.into_iter().peekable();
+    let sub = match it.peek().map(String::as_str) {
+        Some("bench") => Sub::Bench,
+        Some("probe") => Sub::Probe,
+        _ => Sub::Daemon,
+    };
+    if sub != Sub::Daemon {
+        it.next();
+    }
+    let daemon = sub == Sub::Daemon;
+
+    let mut device: Option<PathBuf> = None;
+    let mut listen: Option<SocketAddr> = None;
+    let mut brightness: Option<u8> = None;
+    let mut background: Option<(u8, u8, u8)> = None;
+    let mut initial_power: Option<InitialPower> = None;
+    let mut max_body: Option<usize> = None;
+
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(Command::Help),
+            "--version" | "-V" => return Ok(Command::Version),
+            "--brightness" => set(&mut brightness, &arg, parse_brightness(&value(&mut it, &arg)?)?)?,
+            "--listen" if daemon => {
+                let v = value(&mut it, &arg)?;
+                let addr = v.parse().map_err(|_| format!("--listen: invalid address '{v}'"))?;
+                set(&mut listen, &arg, addr)?
+            }
+            "--background" if daemon => set(&mut background, &arg, parse_color(&value(&mut it, &arg)?)?)?,
+            "--initial-power" if daemon => {
+                let v = value(&mut it, &arg)?;
+                let mode = match v.as_str() {
+                    "off" => InitialPower::Off,
+                    "on" => InitialPower::On,
+                    "first-image" => InitialPower::FirstImage,
+                    "splash" => InitialPower::Splash,
+                    _ => return Err(format!("--initial-power: expected off|on|first-image|splash, got '{v}'")),
+                };
+                set(&mut initial_power, &arg, mode)?
+            }
+            "--max-body" if daemon => {
+                let v = value(&mut it, &arg)?;
+                let n = v
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("--max-body: invalid value '{v}'"))?;
+                set(&mut max_body, &arg, n)?
+            }
+            s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
+            _ => {
+                if device.is_some() {
+                    return Err(format!("unexpected argument '{arg}'"));
+                }
+                device = Some(PathBuf::from(arg));
+            }
+        }
+    }
+
+    let device = device.ok_or("missing <DEVICE>")?;
+    let brightness = brightness.unwrap_or(50);
+    Ok(match sub {
+        Sub::Bench => Command::Bench(ToolArgs { device, brightness }),
+        Sub::Probe => Command::Probe(ToolArgs { device, brightness }),
+        Sub::Daemon => Command::Daemon(DaemonArgs {
+            device,
+            listen: listen.unwrap_or(SocketAddr::from(([127, 0, 0, 1], 8523))),
+            brightness,
+            background: background.unwrap_or((0, 0, 0)),
+            initial_power: initial_power.unwrap_or(InitialPower::FirstImage),
+            max_body: max_body.unwrap_or(4 * 1024 * 1024),
+        }),
+    })
+}
+
+fn value<I: Iterator<Item = String>>(it: &mut I, opt: &str) -> Result<String, String> {
+    it.next().ok_or_else(|| format!("{opt}: missing value"))
+}
+
+fn set<T>(slot: &mut Option<T>, opt: &str, v: T) -> Result<(), String> {
+    if slot.replace(v).is_some() {
+        return Err(format!("{opt}: given more than once"));
+    }
+    Ok(())
+}
+
+fn parse_brightness(v: &str) -> Result<u8, String> {
+    v.parse::<u8>().ok().filter(|&b| b <= 100).ok_or_else(|| format!("--brightness: expected 0..100, got '{v}'"))
+}
+
+fn parse_color(v: &str) -> Result<(u8, u8, u8), String> {
+    parse_rgb(v).ok_or_else(|| format!("--background: expected RRGGBB, got '{v}'"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(args: &[&str]) -> Result<Command, String> {
+        parse(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn help_and_version() {
+        assert_eq!(p(&["--help"]).unwrap(), Command::Help);
+        assert_eq!(p(&["--version"]).unwrap(), Command::Version);
+        assert_eq!(p(&["-V"]).unwrap(), Command::Version);
+    }
+
+    #[test]
+    fn defaults() {
+        assert_eq!(
+            p(&["/dev/ttyACM0"]).unwrap(),
+            Command::Daemon(DaemonArgs {
+                device: "/dev/ttyACM0".into(),
+                listen: "127.0.0.1:8523".parse().unwrap(),
+                brightness: 50,
+                background: (0, 0, 0),
+                initial_power: InitialPower::FirstImage,
+                max_body: 4 * 1024 * 1024,
+            })
+        );
+    }
+
+    #[test]
+    fn all_options() {
+        let c = p(&[
+            "--listen",
+            "0.0.0.0:9000",
+            "--brightness",
+            "100",
+            "--background",
+            "ff8000",
+            "--initial-power",
+            "off",
+            "--max-body",
+            "1000",
+            "/dev/x",
+        ])
+        .unwrap();
+        let Command::Daemon(d) = c else { panic!() };
+        assert_eq!(d.listen, "0.0.0.0:9000".parse().unwrap());
+        assert_eq!(d.brightness, 100);
+        assert_eq!(d.background, (255, 128, 0));
+        assert_eq!(d.initial_power, InitialPower::Off);
+        assert_eq!(d.max_body, 1000);
+    }
+
+    #[test]
+    fn initial_power_values() {
+        for (v, want) in [
+            ("off", InitialPower::Off),
+            ("on", InitialPower::On),
+            ("first-image", InitialPower::FirstImage),
+            ("splash", InitialPower::Splash),
+        ] {
+            let Command::Daemon(d) = p(&["--initial-power", v, "/a"]).unwrap() else { panic!() };
+            assert_eq!(d.initial_power, want);
+        }
+        assert!(p(&["--initial-power", "maybe", "/a"]).is_err());
+    }
+
+    #[test]
+    fn tools() {
+        assert_eq!(
+            p(&["bench", "--brightness", "10", "/dev/x"]).unwrap(),
+            Command::Bench(ToolArgs { device: "/dev/x".into(), brightness: 10 })
+        );
+        assert_eq!(
+            p(&["probe", "/dev/x"]).unwrap(),
+            Command::Probe(ToolArgs { device: "/dev/x".into(), brightness: 50 })
+        );
+        assert!(p(&["bench", "--listen", "127.0.0.1:1", "/dev/x"]).is_err());
+        assert!(p(&["probe", "--initial-power", "on", "/dev/x"]).is_err());
+    }
+
+    #[test]
+    fn errors() {
+        assert!(p(&[]).is_err());
+        assert!(p(&["/a", "/b"]).is_err());
+        assert!(p(&["--brightness", "101", "/a"]).is_err());
+        assert!(p(&["--brightness", "5", "--brightness", "6", "/a"]).is_err());
+        assert!(p(&["--background", "12345", "/a"]).is_err());
+        assert!(p(&["--background", "+12345", "/a"]).is_err());
+        assert!(p(&["--max-body", "0", "/a"]).is_err());
+        assert!(p(&["--listen"]).is_err());
+        assert!(p(&["--foo", "/a"]).is_err());
+    }
+}

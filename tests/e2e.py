@@ -1,0 +1,439 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["pillow"]
+# ///
+"""End-to-end test of the lcdd daemon against a simulated display on a pseudo-terminal.
+
+The fake display decodes the rev. A protocol, keeps its own framebuffer and records
+commands. The test compares that framebuffer with GET /framebuffer, checks command
+order (screen off/on around drawing), the HTTP error codes, the MCP bridge lcdd-mcp
+(expected next to lcdd) and reconnect after a simulated unplug.
+
+usage: uv run tests/e2e.py target/release/lcdd
+"""
+
+import base64
+import http.client
+import io
+import json
+import os
+import pty
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from PIL import Image
+
+W, H = 320, 480
+PORT = 18523
+
+
+class FakeDisplay:
+    """Simulated UsbMonitor 3.5" on the master side of a pty."""
+
+    def __init__(self, link):
+        self.link = link
+        self.fb = [0] * (W * H)
+        self.events = []
+        self.errors = []
+        self.lock = threading.Lock()
+        self.master = None
+        self.plug()
+
+    def plug(self):
+        master, slave = pty.openpty()
+        name = os.ttyname(slave)
+        os.close(slave)
+        tmp = self.link + ".new"
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        os.symlink(name, tmp)
+        os.replace(tmp, self.link)
+        self.master = master
+        self.thread = threading.Thread(target=self.run, args=(master,), daemon=True)
+        self.thread.start()
+
+    def unplug(self):
+        # stop the reader first: close() does not interrupt a read() blocked in another thread,
+        # and the pty would stay open (no hang-up for the daemon)
+        master, self.master = self.master, None
+        self.thread.join(timeout=2)
+        os.close(master)
+
+    def run(self, master):
+        buf = bytearray()
+        while self.master == master:
+            if not select.select([master], [], [], 0.05)[0]:
+                continue
+            try:
+                data = os.read(master, 1 << 16)
+            except OSError:
+                # EIO while no slave is open yet
+                time.sleep(0.01)
+                continue
+            if not data:
+                return
+            buf += data
+            self.parse(buf, master)
+
+    def parse(self, buf, master):
+        while len(buf) >= 6:
+            head = bytes(buf[:6])
+            if head == b"\x45" * 6:
+                os.write(master, b"\x01" * 6)
+                self.event("HELLO")
+                del buf[:6]
+                continue
+            x = (head[0] << 2) | (head[1] >> 6)
+            y = ((head[1] & 0x3F) << 4) | (head[2] >> 4)
+            ex = ((head[2] & 0x0F) << 6) | (head[3] >> 2)
+            ey = ((head[3] & 0x03) << 8) | head[4]
+            cmd = head[5]
+            if cmd == 108:
+                self.event("OFF")
+            elif cmd == 109:
+                self.event("ON")
+            elif cmd == 110:
+                self.event(("BRIGHTNESS", x))
+            elif cmd == 121:
+                if len(buf) < 16:
+                    return
+                self.event(("ORIENTATION", buf[6] - 100, (buf[7] << 8) | buf[8], (buf[9] << 8) | buf[10]))
+                del buf[:16]
+                continue
+            elif cmd == 197:
+                w, h = ex - x + 1, ey - y + 1
+                need = 6 + w * h * 2
+                if len(buf) < need:
+                    return
+                px = struct.unpack_from(f"<{w * h}H", buf, 6)
+                with self.lock:
+                    for row in range(h):
+                        o = (y + row) * W + x
+                        self.fb[o:o + w] = px[row * w:(row + 1) * w]
+                self.event(("BITMAP", x, y, w, h))
+                del buf[:need]
+                continue
+            else:
+                self.errors.append(f"unknown command {cmd}")
+            del buf[:6]
+
+    def event(self, e):
+        with self.lock:
+            self.events.append(e)
+
+    def take_events(self, settle=0.3):
+        # tcdrain() on a pty returns before this reader has parsed the data: wait until quiet
+        last, quiet_since = -1, time.monotonic()
+        while time.monotonic() - quiet_since < settle:
+            with self.lock:
+                n = len(self.events)
+            if n != last:
+                last, quiet_since = n, time.monotonic()
+            time.sleep(0.02)
+        with self.lock:
+            ev, self.events = self.events, []
+        return ev
+
+
+def request(method, path, body=None, headers=None):
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+    c.request(method, path, body=body, headers=headers or {})
+    r = c.getresponse()
+    data = r.read()
+    c.close()
+    ctype = r.getheader("Content-Type", "")
+    return r.status, (json.loads(data) if ctype == "application/json" and data else data)
+
+
+def post_json(path, obj):
+    return request("POST", path, json.dumps(obj), {"Content-Type": "application/json"})
+
+
+def png(img):
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+def jpeg(img):
+    out = io.BytesIO()
+    img.convert("RGB").save(out, "JPEG", quality=90)
+    return out.getvalue()
+
+
+def daemon_fb():
+    status, data = request("GET", "/framebuffer")
+    assert status == 200, status
+    img = Image.open(io.BytesIO(data)).convert("RGB")
+    assert img.size == (W, H)
+    # PNG holds RGB565 expanded to 8 bits; truncation restores the exact RGB565 value
+    d = img.tobytes()
+    return [((d[i] >> 3) << 11) | ((d[i + 1] >> 2) << 5) | (d[i + 2] >> 3) for i in range(0, len(d), 3)]
+
+
+def wait_until(cond, what, timeout=10):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"timeout waiting for {what}")
+
+
+def connected():
+    try:
+        s, st = request("GET", "/status")
+        return s == 200 and st["connected"]
+    except OSError:
+        return False
+
+
+def check(name, cond, detail=""):
+    print(("PASS " if cond else "FAIL ") + name + (f"  ({detail})" if detail and not cond else ""))
+    if not cond:
+        check.failed += 1
+
+
+check.failed = 0
+
+
+def main():
+    binary = sys.argv[1]
+    with tempfile.TemporaryDirectory() as tmp:
+        link = os.path.join(tmp, "lcd")
+        fake = FakeDisplay(link)
+        log = []
+        with subprocess.Popen(
+            [binary, "--listen", f"127.0.0.1:{PORT}", "--background", "102030", "--brightness", "40", link],
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as proc:
+            threading.Thread(target=lambda: log.extend(proc.stderr), daemon=True).start()
+            try:
+                run_tests(fake, os.path.join(os.path.dirname(binary), "lcdd-mcp"))
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+                print("--- daemon log ---")
+                print("".join(log), end="")
+        check("fake display saw no unknown commands", not fake.errors, fake.errors)
+        splash_test(binary, os.path.join(tmp, "lcd2"))
+    print(f"{check.failed} failure(s)")
+    return 1 if check.failed else 0
+
+
+def tool_call(send, name, args, rid=10):
+    return send({"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": name, "arguments": args}})
+
+
+def mcp_checks(prefix, send, fake, level):
+    """MCP tool checks; `send` returns the JSON-RPC response."""
+    r = send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+              "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}}})
+    check(f"{prefix}: initialize", r["result"]["protocolVersion"] == "2025-06-18"
+          and "tools" in r["result"]["capabilities"], r)
+    tools = {t["name"] for t in send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]}
+    check(f"{prefix}: tools/list", tools == {"get_status", "get_screenshot", "set_power", "set_brightness",
+                                             "draw_image", "fill_rect", "refresh"}, tools)
+    fake.take_events()
+    img = Image.new("RGB", (16, 8), (0, 200, level))
+    r = tool_call(send, "draw_image", {"x": 200, "y": 10, "w": 16, "h": 8,
+                                       "data": base64.b64encode(png(img)).decode()})
+    res = json.loads(r["result"]["content"][0]["text"])
+    check(f"{prefix}: draw_image flushed", not r["result"].get("isError") and res["flushed"], r)
+    check(f"{prefix}: draw_image reached the device", ("BITMAP", 200, 10, 16, 8) in fake.take_events())
+    check(f"{prefix}: framebuffers equal after draw_image", fake.fb == daemon_fb())
+    r = tool_call(send, "draw_image", {"x": 0, "y": 0, "w": 4, "h": 4, "data": base64.b64encode(png(img)).decode()})
+    check(f"{prefix}: size mismatch is a tool error", r["result"].get("isError") is True, r)
+    r = tool_call(send, "fill_rect", {"x": 319, "y": 0, "w": 2, "h": 2, "color": "ffffff"})
+    check(f"{prefix}: out of bounds is a tool error", r["result"].get("isError") is True, r)
+    r = tool_call(send, "fill_rect", {"x": 0, "y": 470, "w": 320, "h": 10, "color": "ffff00"})
+    check(f"{prefix}: fill_rect", not r["result"].get("isError"), r)
+    r = tool_call(send, "set_brightness", {"level": level})
+    check(f"{prefix}: set_brightness", json.loads(r["result"]["content"][0]["text"])["brightness"] == level, r)
+    check(f"{prefix}: brightness command sent", ("BRIGHTNESS", 255 * (100 - level) // 100) in fake.take_events())
+    r = tool_call(send, "get_screenshot", {})
+    shot = r["result"]["content"][0]
+    img = Image.open(io.BytesIO(base64.b64decode(shot["data"])))
+    check(f"{prefix}: get_screenshot", shot["type"] == "image" and shot["mimeType"] == "image/png"
+          and img.size == (W, H), shot.get("type"))
+    r = send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "draw_text"}})
+    check(f"{prefix}: unknown tool -> -32602", r["error"]["code"] == -32602, r)
+    r = send({"jsonrpc": "2.0", "id": 4, "method": "prompts/list"})
+    check(f"{prefix}: unknown method -> -32601", r["error"]["code"] == -32601, r)
+
+
+def mcp_tests(fake, mcp_binary):
+    s, _ = request("POST", "/mcp", "{}", {"Content-Type": "application/json"})
+    check("daemon has no /mcp endpoint (404)", s == 404, s)
+
+    with subprocess.Popen([mcp_binary, "--daemon", f"127.0.0.1:{PORT}"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        def stdio_send(msg):
+            p.stdin.write(json.dumps(msg).encode() + b"\n")
+            p.stdin.flush()
+            line = p.stdout.readline()
+            assert line.endswith(b"\n"), line
+            return json.loads(line)
+
+        mcp_checks("mcp stdio", stdio_send, fake, 70)
+        # a notification gets no answer: the next line belongs to the following request
+        p.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        r = stdio_send({"jsonrpc": "2.0", "id": 99, "method": "ping"})
+        check("mcp stdio: notification not answered", r == {"jsonrpc": "2.0", "id": 99, "result": {}}, r)
+        p.stdin.close()
+        check("mcp stdio: exits on EOF", p.wait(timeout=5) == 0)
+        err = p.stderr.read().decode()
+        check("mcp stdio: logs only on stderr", "forwarding" in err, err)
+
+
+def splash_test(binary, link):
+    """--initial-power splash: the splash is drawn while off, then the screen turns on."""
+    fake = FakeDisplay(link)
+    with subprocess.Popen([binary, "--listen", f"127.0.0.1:{PORT}", "--initial-power", "splash", link],
+                          stderr=subprocess.DEVNULL) as proc:
+        try:
+            wait_until(connected, "splash daemon connected")
+            wait_until(lambda: "ON" in fake.events, "screen on with splash")
+            ev = fake.take_events()
+            check("splash: init, full frame, ON, brightness", ev[:3] == ["HELLO", ("ORIENTATION", 0, 320, 480), "OFF"]
+                  and ("BITMAP", 0, 0, 320, 480) in ev and ev[-2] == "ON" and ev[-1][0] == "BRIGHTNESS", ev)
+            fb = daemon_fb()
+            check("splash: framebuffers equal", fake.fb == fb)
+            check("splash: not a plain background", len(set(fb)) > 8, len(set(fb)))
+            check("splash: status power on", request("GET", "/status")[1]["power"] == "on")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
+def run_tests(fake, mcp_binary):
+    wait_until(connected, "daemon connected")
+    wait_until(lambda: request("GET", "/status")[1]["stats"]["flushes"] >= 1, "first flush")
+
+    # start: HELLO, orientation, screen off, full background frame; no brightness, screen stays off
+    ev = fake.take_events()
+    check("init sequence", ev[:3] == ["HELLO", ("ORIENTATION", 0, 320, 480), "OFF"], ev[:3])
+    check("no brightness while off", not any(isinstance(e, tuple) and e[0] == "BRIGHTNESS" for e in ev), ev)
+    check("full background frame drawn", ("BITMAP", 0, 0, 320, 480) in ev, ev)
+    check("screen stays off until first image", "ON" not in ev, ev)
+    s, st = request("GET", "/status")
+    check("status power off-until-image", st["power"] == "off-until-image", st)
+    check("framebuffers equal after start", fake.fb == daemon_fb())
+
+    # first image (with alpha): drawn while off, then screen on
+    img = Image.new("RGBA", (40, 30))
+    for yy in range(30):
+        for xx in range(40):
+            img.putpixel((xx, yy), (xx * 6, yy * 8, 200, 255 if xx < 20 else 120))
+    s, r = request("POST", "/image?x=10&y=20&w=40&h=30", png(img), {"Content-Type": "image/png"})
+    check("first image 200 flushed", s == 200 and r["flushed"], (s, r))
+    ev = fake.take_events()
+    check("bitmap, then ON, then brightness 40 %", ev[-2:] == ["ON", ("BRIGHTNESS", 153)]
+          and any(e[0] == "BITMAP" for e in ev[:-2] if isinstance(e, tuple)), ev)
+    check("only the changed area sent", ("BITMAP", 10, 20, 40, 30) in ev, ev)
+    check("framebuffers equal after alpha image", fake.fb == daemon_fb())
+    check("status power on", request("GET", "/status")[1]["power"] == "on")
+
+    # same image again: alpha blending over itself changes the translucent half only
+    s, r = request("POST", "/image?x=10&y=20&w=40&h=30", png(img.convert("RGB")), {"Content-Type": "image/png"})
+    s, r = request("POST", "/image?x=10&y=20&w=40&h=30", png(img.convert("RGB")), {"Content-Type": "image/png"})
+    check("unchanged image sends nothing", s == 200 and r["flush"]["rects"] == 0 and r["flush"]["bytes"] == 0, r)
+
+    # two distant changes in one flush -> two rectangles
+    request("POST", "/fill?wait=0", json.dumps({"x": 0, "y": 300, "w": 10, "h": 10, "color": "ff0000"}),
+            {"Content-Type": "application/json"})
+    s, r = request("POST", "/fill", json.dumps({"x": 300, "y": 300, "w": 10, "h": 10, "color": "00ff00"}),
+                   {"Content-Type": "application/json"})
+    check("fill 200", s == 200, (s, r))
+    check("framebuffers equal after fill", fake.fb == daemon_fb())
+    fake.take_events()
+
+    # JPEG
+    s, r = request("POST", "/image?x=100&y=100&w=64&h=48", jpeg(Image.new("RGB", (64, 48), (250, 100, 0))),
+                   {"Content-Type": "image/jpeg"})
+    check("jpeg 200", s == 200 and r["flushed"], (s, r))
+    check("framebuffers equal after jpeg", fake.fb == daemon_fb())
+
+    # wait=0
+    s, r = request("POST", "/image?x=0&y=0&w=1&h=1&wait=0", png(Image.new("RGB", (1, 1), (1, 2, 3))),
+                   {"Content-Type": "image/png"})
+    check("wait=0 -> 202", s == 202 and not r["flushed"], (s, r))
+
+    # power and brightness
+    fake.take_events()
+    s, st = post_json("/power", {"on": False})
+    check("power off: only SCREEN_OFF", s == 200 and st["power"] == "off" and fake.take_events() == ["OFF"], (s, st))
+    s, st = post_json("/brightness", {"level": 20})
+    ev = fake.take_events()
+    check("brightness while off: stored, nothing sent", s == 200 and st["brightness"] == 20 and ev == [], (s, st, ev))
+    s, st = post_json("/power", {"on": True})
+    ev = fake.take_events()
+    check("power on: ON, then the stored brightness", s == 200 and st["power"] == "on"
+          and ev == ["ON", ("BRIGHTNESS", 204)], (s, st, ev))
+    s, st = post_json("/brightness", {"level": 30})
+    check("brightness 30 % -> 178", s == 200 and ("BRIGHTNESS", 178) in fake.take_events(), (s, st))
+
+    # error codes
+    tiny = png(Image.new("RGB", (2, 2)))
+    pngh = {"Content-Type": "image/png"}
+    cases = [
+        ("out of bounds", request("POST", "/image?x=319&y=0&w=2&h=2", tiny, pngh)[0], 400),
+        ("missing param", request("POST", "/image?x=0&y=0&w=2", tiny, pngh)[0], 400),
+        ("unknown param", request("POST", "/image?x=0&y=0&w=2&h=2&q=1", tiny, pngh)[0], 400),
+        ("size mismatch", request("POST", "/image?x=0&y=0&w=3&h=3", tiny, pngh)[0], 422),
+        ("corrupt png", request("POST", "/image?x=0&y=0&w=2&h=2", b"\x89PNG\r\n\x1a\ngarbage", pngh)[0], 422),
+        ("not an image", request("POST", "/image?x=0&y=0&w=2&h=2", b"hello", pngh)[0], 415),
+        ("gif body", request("POST", "/image?x=0&y=0&w=2&h=2", b"GIF89a.....", pngh)[0], 415),
+        ("wrong content type", request("POST", "/image?x=0&y=0&w=2&h=2", tiny, {"Content-Type": "text/plain"})[0], 415),
+        ("json without content type", request("POST", "/power", '{"on": true}', {"Content-Type": "text/plain"})[0], 415),
+        ("bad json", post_json("/power", {"on": 1})[0], 400),
+        ("unknown json field", post_json("/power", {"on": True, "x": 1})[0], 400),
+        ("brightness > 100", post_json("/brightness", {"level": 101})[0], 400),
+        ("origin header", request("GET", "/status", headers={"Origin": "http://evil.example"})[0], 403),
+        ("foreign host", request("GET", "/status", headers={"Host": "evil.example:8523"})[0], 403),
+        ("body too large", request("POST", "/image?x=0&y=0&w=2&h=2", b"\0" * (5 * 1024 * 1024), pngh)[0], 413),
+        ("unknown path", request("GET", "/nope")[0], 404),
+        ("wrong method", request("GET", "/power")[0], 405),
+    ]
+    for name, got, want in cases:
+        check(f"error: {name} -> {want}", got == want, got)
+
+    # refresh: full frame resent
+    s, r = request("POST", "/refresh")
+    check("refresh sends full frame", s == 200 and r["flush"]["bytes"] == 6 + W * H * 2, r)
+    check("refresh: one full-frame bitmap", fake.take_events() == [("BITMAP", 0, 0, 320, 480)])
+
+    mcp_tests(fake, mcp_binary)
+
+    # unplug / replug
+    before = daemon_fb()
+    fake.unplug()
+    wait_until(lambda: not request("GET", "/status")[1]["connected"], "disconnect detected")
+    check("disconnect detected", True)
+    # changes while disconnected are kept; wait=1 times out with 503
+    t0 = time.monotonic()
+    s, r = request("POST", "/fill", json.dumps({"x": 50, "y": 400, "w": 20, "h": 20, "color": "0000ff"}),
+                   {"Content-Type": "application/json"})
+    check("fill while disconnected -> 503 after timeout", s == 503 and time.monotonic() - t0 >= 4.5, (s, r))
+    fake.fb = [0] * (W * H)
+    fake.plug()
+    wait_until(connected, "reconnect")
+    wait_until(lambda: "ON" in [e for e in fake.events], "screen on after reconnect")
+    ev = fake.take_events()
+    check("reconnect: init, full redraw, ON, brightness", ev[:3] == ["HELLO", ("ORIENTATION", 0, 320, 480), "OFF"] and ("BITMAP", 0, 0, 320, 480) in ev
+          and ev[-2] == "ON" and ev[-1][0] == "BRIGHTNESS", ev)
+    after = daemon_fb()
+    check("framebuffers equal after reconnect", fake.fb == after)
+    check("change made while disconnected is shown", after != before)
+    st = request("GET", "/status")[1]
+    check("connects == 2", st["stats"]["connects"] == 2, st["stats"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,316 @@
+openapi: 3.1.0
+info:
+  title: lcdd HTTP API
+  version: 1.0.0
+  summary: Control a 320x480 USB LCD (3.5", portrait, RGB565).
+  description: |
+    lcdd drives a 3.5" USB LCD with 320 x 480 pixels in portrait orientation.
+    Origin (0, 0) is the top-left corner; x grows to the right, y grows down.
+    The daemon keeps the display content in memory and sends only changed pixels
+    to the device (about 246 kB/s; a full screen takes about 1.25 s).
+
+    Rules for every request:
+    - no Origin header (requests from web browsers are refused with 403);
+    - the Host header is an IP literal or localhost (otherwise 403);
+    - JSON bodies need Content-Type application/json and contain exactly the
+      documented fields;
+    - query strings contain only the documented parameters, each at most once;
+    - errors are returned as {"error": "..."}.
+
+    Colors are stored as RGB565: the low bits of each channel are dropped
+    (GET /framebuffer expands them by bit replication, 336699 reads back as 31659C).
+    Human-readable reference: docs/API.md.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://127.0.0.1:8523
+    description: default listen address (daemon option --listen)
+paths:
+  /status:
+    get:
+      operationId: getStatus
+      summary: Connection, power, brightness and statistics.
+      responses:
+        "200":
+          description: Current status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /framebuffer:
+    get:
+      operationId: getFramebuffer
+      summary: Current display content as a 320x480 RGB PNG.
+      responses:
+        "200":
+          description: The content the daemon holds for the display.
+          content:
+            image/png:
+              schema: { type: string, contentMediaType: image/png }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /power:
+    post:
+      operationId: setPower
+      summary: Switch the display on or off.
+      description: |
+        Returns after the command has been sent to the device (at most 5 s).
+        Drawing works while the display is off; the content appears when it is
+        switched on. Overrides the state "off-until-image".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [on]
+              properties:
+                on: { type: boolean }
+            example: { on: true }
+      responses:
+        "200":
+          description: Status after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMedia" }
+        "503": { $ref: "#/components/responses/Timeout" }
+  /brightness:
+    post:
+      operationId: setBrightness
+      summary: Set the backlight brightness (0 dark, 100 brightest).
+      description: |
+        Returns after the command has been sent to the device (at most 5 s).
+        While the display is off, the level is stored and applied when it is
+        switched on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [level]
+              properties:
+                level: { type: integer, minimum: 0, maximum: 100 }
+            example: { level: 30 }
+      responses:
+        "200":
+          description: Status after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMedia" }
+        "503": { $ref: "#/components/responses/Timeout" }
+  /image:
+    post:
+      operationId: drawImage
+      summary: Draw a PNG or JPEG image into the rectangle x, y, w, h.
+      description: |
+        The image must be exactly w x h pixels; it is never scaled or cropped (422).
+        The rectangle must lie completely on the display (400).
+        PNG transparency is composited over the current content (straight alpha).
+        The file type is detected from the content; image/png and image/jpeg are
+        interchangeable. Other formats give 415.
+      parameters:
+        - { $ref: "#/components/parameters/X" }
+        - { $ref: "#/components/parameters/Y" }
+        - { $ref: "#/components/parameters/W" }
+        - { $ref: "#/components/parameters/H" }
+        - { $ref: "#/components/parameters/Wait" }
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema: { type: string, contentMediaType: image/png }
+          image/jpeg:
+            schema: { type: string, contentMediaType: image/jpeg }
+      responses:
+        "200": { $ref: "#/components/responses/Drawn" }
+        "202": { $ref: "#/components/responses/Accepted" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMedia" }
+        "422":
+          description: The image cannot be decoded, or its size is not w x h.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/Timeout" }
+  /fill:
+    post:
+      operationId: fillRect
+      summary: Fill the rectangle x, y, w, h with one color.
+      parameters:
+        - { $ref: "#/components/parameters/Wait" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [x, y, w, h, color]
+              properties:
+                x: { type: integer, minimum: 0, maximum: 319, description: "left edge" }
+                y: { type: integer, minimum: 0, maximum: 479, description: "top edge" }
+                w: { type: integer, minimum: 1, maximum: 320, description: "width; x + w <= 320" }
+                h: { type: integer, minimum: 1, maximum: 480, description: "height; y + h <= 480" }
+                color:
+                  type: string
+                  pattern: "^[0-9A-Fa-f]{6}$"
+                  description: RRGGBB, no leading '#'.
+            example: { x: 0, y: 0, w: 320, h: 40, color: "003366" }
+      responses:
+        "200": { $ref: "#/components/responses/Drawn" }
+        "202": { $ref: "#/components/responses/Accepted" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMedia" }
+        "503": { $ref: "#/components/responses/Timeout" }
+  /refresh:
+    post:
+      operationId: refresh
+      summary: Send the whole display content to the device again (about 1.25 s).
+      parameters:
+        - { $ref: "#/components/parameters/Wait" }
+      responses:
+        "200": { $ref: "#/components/responses/Drawn" }
+        "202": { $ref: "#/components/responses/Accepted" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/Timeout" }
+components:
+  parameters:
+    X:
+      name: x
+      in: query
+      required: true
+      description: Left edge in pixels.
+      schema: { type: integer, minimum: 0, maximum: 319 }
+    Y:
+      name: y
+      in: query
+      required: true
+      description: Top edge in pixels.
+      schema: { type: integer, minimum: 0, maximum: 479 }
+    W:
+      name: w
+      in: query
+      required: true
+      description: Width in pixels; x + w <= 320.
+      schema: { type: integer, minimum: 1, maximum: 320 }
+    H:
+      name: h
+      in: query
+      required: true
+      description: Height in pixels; y + h <= 480.
+      schema: { type: integer, minimum: 1, maximum: 480 }
+    Wait:
+      name: wait
+      in: query
+      required: false
+      description: |
+        1 (default): respond after the change has been sent to the device (200),
+        or 503 after 5 s. 0: respond immediately (202); rapid updates of the same
+        area are merged. In both modes the change is kept and drawn as soon as
+        the device is available.
+      schema: { type: integer, enum: [0, 1], default: 1 }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    FlushReport:
+      type: object
+      description: One transfer to the device; it can include changes of other requests.
+      required: [rects, bytes, ms]
+      properties:
+        rects: { type: integer, minimum: 0, description: "rectangles sent (0 if nothing changed)" }
+        bytes: { type: integer, minimum: 0, description: "bytes sent to the device" }
+        ms: { type: number, minimum: 0, description: "duration in milliseconds" }
+    DrawResult:
+      type: object
+      required: [flushed, flush]
+      properties:
+        flushed: { type: boolean, description: "true if the response waited for the transfer (wait=1)" }
+        flush:
+          oneOf:
+            - $ref: "#/components/schemas/FlushReport"
+            - type: "null"
+    Stats:
+      type: object
+      required: [flushes, commands, bytes, connects, last_flush]
+      properties:
+        flushes: { type: integer, minimum: 0 }
+        commands: { type: integer, minimum: 0 }
+        bytes: { type: integer, minimum: 0 }
+        connects: { type: integer, minimum: 0 }
+        last_flush: { $ref: "#/components/schemas/FlushReport" }
+    Status:
+      type: object
+      required: [connected, sub_revision, width, height, orientation, power, brightness, stats]
+      properties:
+        connected: { type: boolean, description: "the serial device is open" }
+        sub_revision:
+          type: [string, "null"]
+          description: device identification from its HELLO reply, e.g. USBMONITOR_3_5
+        width: { type: integer, const: 320 }
+        height: { type: integer, const: 480 }
+        orientation: { type: string, const: portrait }
+        power:
+          type: string
+          enum: ["on", "off", "off-until-image"]
+          description: off-until-image switches to on with the first /image or /fill.
+        brightness: { type: integer, minimum: 0, maximum: 100 }
+        stats: { $ref: "#/components/schemas/Stats" }
+  responses:
+    Drawn:
+      description: Change sent to the device (wait=1).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/DrawResult" }
+          example: { flushed: true, flush: { rects: 1, bytes: 4006, ms: 16.2 } }
+    Accepted:
+      description: Change accepted, not yet sent (wait=0).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/DrawResult" }
+          example: { flushed: false, flush: null }
+    BadRequest:
+      description: Bad parameters or JSON, rectangle empty or off the display, value out of range.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Origin header present, or Host is not an IP literal or localhost.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooLarge:
+      description: Request body larger than the daemon's --max-body (default 4 MiB).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    UnsupportedMedia:
+      description: Wrong Content-Type, or the body is neither PNG nor JPEG.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Timeout:
+      description: |
+        The change is stored but could not be sent within 5 s (device unplugged
+        or busy). It is drawn after reconnect.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

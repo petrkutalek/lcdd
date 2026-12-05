@@ -1,0 +1,297 @@
+//! Changed pixels -> list of rectangles to send.
+//!
+//! Cost model: sending a rectangle costs `c + 2*w*h` bytes, where `c` is the fixed
+//! per-command overhead (see `constants::CMD_OVERHEAD_BYTES`).
+//!   1. row spans: first/last changed pixel of every row
+//!   2. bands: consecutive changed rows
+//!   3. split each band at unchanged column gaps wider than c / (2*band_height),
+//!      then trim each piece to the rows that really changed
+//!   4. greedy merge of pairs whose bounding box is not more expensive than both
+//!   5. more than `max_rects` -> one rectangle per band -> one bounding box
+
+use crate::fb::Framebuffer;
+use crate::proto::Rect;
+
+/// Inclusive pixel box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Box2 {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+}
+
+impl Box2 {
+    fn area(&self) -> usize {
+        (self.x1 - self.x0 + 1) * (self.y1 - self.y0 + 1)
+    }
+
+    fn union(&self, o: &Box2) -> Box2 {
+        Box2 { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
+    }
+
+    fn to_rect(self) -> Rect {
+        // boxes come from framebuffer coordinates, which are u16
+        Rect {
+            x: self.x0 as u16,
+            y: self.y0 as u16,
+            w: (self.x1 - self.x0 + 1) as u16,
+            h: (self.y1 - self.y0 + 1) as u16,
+        }
+    }
+}
+
+/// Rectangles covering every pixel where `desired` and `panel` differ.
+/// `panel = None` means the panel content is unknown: the whole screen is returned.
+pub fn diff(desired: &Framebuffer, panel: Option<&Framebuffer>, c: usize, max_rects: usize) -> Vec<Rect> {
+    let (w, h) = (usize::from(desired.width), usize::from(desired.height));
+    let Some(panel) = panel else {
+        return vec![Rect { x: 0, y: 0, w: desired.width, h: desired.height }];
+    };
+    assert_eq!(desired.px.len(), panel.px.len(), "framebuffer sizes differ");
+    let changed = |x: usize, y: usize| desired.px[y * w + x] != panel.px[y * w + x];
+
+    // 1. row spans
+    let spans: Vec<Option<(usize, usize)>> = (0..h)
+        .map(|y| {
+            let row_d = &desired.px[y * w..(y + 1) * w];
+            let row_p = &panel.px[y * w..(y + 1) * w];
+            let first = row_d.iter().zip(row_p).position(|(a, b)| a != b)?;
+            let last = w - 1 - row_d.iter().rev().zip(row_p.iter().rev()).position(|(a, b)| a != b)?;
+            Some((first, last))
+        })
+        .collect();
+
+    // 2. bands
+    let mut bands: Vec<Box2> = Vec::new();
+    for (y, span) in spans.iter().enumerate() {
+        match (span, bands.last_mut()) {
+            (Some((x0, x1)), Some(b)) if b.y1 + 1 == y => {
+                b.x0 = b.x0.min(*x0);
+                b.x1 = b.x1.max(*x1);
+                b.y1 = y;
+            }
+            (Some((x0, x1)), _) => bands.push(Box2 { x0: *x0, y0: y, x1: *x1, y1: y }),
+            (None, _) => {}
+        }
+    }
+    if bands.is_empty() {
+        return Vec::new();
+    }
+
+    // 3. column-gap split inside each band
+    let mut rects: Vec<Box2> = Vec::new();
+    for b in &bands {
+        let band_h = b.y1 - b.y0 + 1;
+        // a gap of g columns costs 2*g*band_h bytes if included, `c` if split
+        let max_gap = c / (2 * band_h);
+        let col_changed: Vec<bool> = (b.x0..=b.x1).map(|x| (b.y0..=b.y1).any(|y| changed(x, y))).collect();
+
+        let mut seg_start: Option<usize> = None;
+        let mut last_changed = 0;
+        let mut segments: Vec<(usize, usize)> = Vec::new();
+        for (i, &ch) in col_changed.iter().enumerate() {
+            if !ch {
+                continue;
+            }
+            match seg_start {
+                Some(_) if i - last_changed - 1 <= max_gap => {}
+                Some(s) => {
+                    segments.push((s, last_changed));
+                    seg_start = Some(i);
+                }
+                None => seg_start = Some(i),
+            }
+            last_changed = i;
+        }
+        if let Some(s) = seg_start {
+            segments.push((s, last_changed));
+        }
+
+        for (s, e) in segments {
+            let (x0, x1) = (b.x0 + s, b.x0 + e);
+            let row_has = |y: usize| (x0..=x1).any(|x| changed(x, y));
+            // segments contain at least one changed pixel, so both searches succeed
+            let y0 = (b.y0..=b.y1).find(|&y| row_has(y)).expect("segment has a change");
+            let y1 = (b.y0..=b.y1).rev().find(|&y| row_has(y)).expect("segment has a change");
+            rects.push(Box2 { x0, y0, x1, y1 });
+        }
+    }
+
+    // 4. greedy merge (bounded work: skipped when there are far too many pieces)
+    let cost = |r: &Box2| c + 2 * r.area();
+    if rects.len() <= 4 * max_rects {
+        loop {
+            let mut best: Option<(usize, usize, usize)> = None;
+            for i in 0..rects.len() {
+                for j in i + 1..rects.len() {
+                    let separate = cost(&rects[i]) + cost(&rects[j]);
+                    let merged = cost(&rects[i].union(&rects[j]));
+                    if merged <= separate {
+                        let saving = separate - merged;
+                        if best.is_none_or(|(_, _, s)| saving > s) {
+                            best = Some((i, j, saving));
+                        }
+                    }
+                }
+            }
+            let Some((i, j, _)) = best else { break };
+            rects[i] = rects[i].union(&rects[j]);
+            rects.swap_remove(j);
+        }
+    }
+
+    // 5. caps
+    if rects.len() > max_rects {
+        rects = bands.clone();
+    }
+    if rects.len() > max_rects {
+        let all = bands.iter().skip(1).fold(bands[0], |acc, b| acc.union(b));
+        rects = vec![all];
+    }
+    rects.sort_by_key(|r| (r.y0, r.x0));
+    rects.into_iter().map(Box2::to_rect).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const C: usize = 16;
+
+    fn fb(w: u16, h: u16) -> Framebuffer {
+        Framebuffer::new(w, h, 0)
+    }
+
+    fn set(f: &mut Framebuffer, x: usize, y: usize, v: u16) {
+        let w = usize::from(f.width);
+        f.px[y * w + x] = v;
+    }
+
+    fn covers(rects: &[Rect], x: usize, y: usize) -> bool {
+        rects.iter().any(|r| {
+            (usize::from(r.x)..usize::from(r.x + r.w)).contains(&x)
+                && (usize::from(r.y)..usize::from(r.y + r.h)).contains(&y)
+        })
+    }
+
+    #[test]
+    fn unknown_panel_is_full_screen() {
+        let d = fb(320, 480);
+        assert_eq!(diff(&d, None, C, 64), vec![Rect { x: 0, y: 0, w: 320, h: 480 }]);
+    }
+
+    #[test]
+    fn no_change() {
+        let d = fb(320, 480);
+        assert!(diff(&d, Some(&d.clone()), C, 64).is_empty());
+    }
+
+    #[test]
+    fn single_pixel() {
+        let p = fb(320, 480);
+        let mut d = p.clone();
+        set(&mut d, 10, 20, 1);
+        assert_eq!(diff(&d, Some(&p), C, 64), vec![Rect { x: 10, y: 20, w: 1, h: 1 }]);
+    }
+
+    #[test]
+    fn distant_pixels_in_one_row_are_split() {
+        let p = fb(320, 480);
+        let mut d = p.clone();
+        set(&mut d, 0, 5, 1);
+        set(&mut d, 300, 5, 1);
+        assert_eq!(diff(&d, Some(&p), C, 64), vec![Rect { x: 0, y: 5, w: 1, h: 1 }, Rect { x: 300, y: 5, w: 1, h: 1 }]);
+    }
+
+    #[test]
+    fn close_pixels_are_merged() {
+        let p = fb(320, 480);
+        let mut d = p.clone();
+        // gap of 3 columns costs 6 B < C
+        set(&mut d, 10, 5, 1);
+        set(&mut d, 14, 5, 1);
+        assert_eq!(diff(&d, Some(&p), C, 64), vec![Rect { x: 10, y: 5, w: 5, h: 1 }]);
+    }
+
+    #[test]
+    fn two_text_fields_and_a_bar() {
+        let p = fb(320, 480);
+        let mut d = p.clone();
+        for y in 10..30 {
+            for x in 5..65 {
+                set(&mut d, x, y, 1);
+            }
+            for x in 250..310 {
+                set(&mut d, x, y, 2);
+            }
+        }
+        for y in 400..410 {
+            for x in 0..320 {
+                set(&mut d, x, y, 3);
+            }
+        }
+        assert_eq!(
+            diff(&d, Some(&p), C, 64),
+            vec![
+                Rect { x: 5, y: 10, w: 60, h: 20 },
+                Rect { x: 250, y: 10, w: 60, h: 20 },
+                Rect { x: 0, y: 400, w: 320, h: 10 },
+            ]
+        );
+    }
+
+    #[test]
+    fn cap_falls_back_to_bounding_box() {
+        let p = fb(64, 64);
+        let mut d = p.clone();
+        // isolated pixels on a coarse grid, every other row -> many bands
+        for y in (0..64).step_by(8) {
+            for x in (0..64).step_by(16) {
+                set(&mut d, x, y, 1);
+            }
+        }
+        let r = diff(&d, Some(&p), C, 4);
+        assert!(r.len() <= 4);
+        for y in (0..64).step_by(8) {
+            for x in (0..64).step_by(16) {
+                assert!(covers(&r, x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn random_changes_are_always_covered() {
+        // xorshift, deterministic
+        let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut rnd = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for round in 0..200 {
+            let (w, h) = (1 + (rnd() % 60) as u16, 1 + (rnd() % 60) as u16);
+            let p = fb(w, h);
+            let mut d = p.clone();
+            let n = rnd() % 40;
+            for _ in 0..n {
+                let (x, y) = ((rnd() % u64::from(w)) as usize, (rnd() % u64::from(h)) as usize);
+                set(&mut d, x, y, 1 + (rnd() % 3) as u16);
+            }
+            let max = 1 + (round % 8);
+            let rects = diff(&d, Some(&p), C, max);
+            assert!(rects.len() <= max);
+            for r in &rects {
+                assert!(r.w > 0 && r.h > 0 && r.x + r.w <= w && r.y + r.h <= h);
+            }
+            for y in 0..usize::from(h) {
+                for x in 0..usize::from(w) {
+                    if d.px[y * usize::from(w) + x] != 0 {
+                        assert!(covers(&rects, x, y), "round {round}: ({x},{y}) not covered");
+                    }
+                }
+            }
+        }
+    }
+}

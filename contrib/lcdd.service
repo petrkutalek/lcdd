@@ -1,0 +1,62 @@
+# /etc/systemd/system/lcdd.service
+# Find the device path with: ls -l /dev/serial/by-id/
+[Unit]
+Description=USB LCD display daemon (lcdd)
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/lcdd \
+    --listen 127.0.0.1:8523 \
+    --brightness 50 \
+    --background 000000 \
+    --initial-power first-image \
+    /dev/serial/by-id/usb-REPLACE_ME-if00
+Restart=always
+RestartSec=2
+
+# user and device access
+DynamicUser=yes
+# group that owns /dev/ttyACM* (Debian/Ubuntu/Fedora: dialout, Arch: uucp)
+SupplementaryGroups=dialout
+DevicePolicy=closed
+DeviceAllow=char-ttyACM rw
+
+# file system: no file access needed at runtime
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProcSubset=pid
+UMask=0077
+
+# kernel and process
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+# network: TCP on loopback only
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+# resources: main + worker + 4 HTTP threads; decoder limit 16 MiB per request
+TasksMax=16
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 360" font-family="Helvetica, Arial, sans-serif" font-size="12">
+  <rect width="900" height="360" fill="#fff"/>
+  <text x="20" y="26" font-size="16" font-weight="bold">Diff → rectangles (illustration, 1 cell = 1 pixel)</text>
+  <defs>
+    <pattern id="g" width="12" height="12" patternUnits="userSpaceOnUse">
+      <path d="M12,0 L0,0 0,12" fill="none" stroke="#ddd" stroke-width="1"/>
+    </pattern>
+    <style>.c{fill:#d9534f}.lbl{font-size:12px;fill:#333}.r{fill:none;stroke:#2463a6;stroke-width:2}</style>
+  </defs>
+
+  <!-- step 1 -->
+  <text x="20" y="54" font-weight="bold">1. changed pixels</text>
+  <rect x="20" y="64" width="240" height="192" fill="url(#g)" stroke="#999"/>
+  <g class="c">
+    <rect x="44" y="88" width="36" height="24"/><rect x="56" y="112" width="24" height="12"/>
+    <rect x="200" y="88" width="36" height="36"/>
+    <rect x="68" y="208" width="120" height="24"/>
+  </g>
+
+  <!-- step 2 -->
+  <text x="320" y="54" font-weight="bold">2. row spans → bands</text>
+  <rect x="320" y="64" width="240" height="192" fill="url(#g)" stroke="#999"/>
+  <g class="c">
+    <rect x="344" y="88" width="36" height="24"/><rect x="356" y="112" width="24" height="12"/>
+    <rect x="500" y="88" width="36" height="36"/>
+    <rect x="368" y="208" width="120" height="24"/>
+  </g>
+  <rect class="r" x="344" y="88" width="192" height="36"/>
+  <rect class="r" x="368" y="208" width="120" height="24"/>
+  <text x="320" y="276" class="lbl">band 1 covers x 2..17 (incl. unchanged gap)</text>
+
+  <!-- step 3 -->
+  <text x="620" y="54" font-weight="bold">3. split column gaps, merge</text>
+  <rect x="620" y="64" width="240" height="192" fill="url(#g)" stroke="#999"/>
+  <g class="c">
+    <rect x="644" y="88" width="36" height="24"/><rect x="656" y="112" width="24" height="12"/>
+    <rect x="800" y="88" width="36" height="36"/>
+    <rect x="668" y="208" width="120" height="24"/>
+  </g>
+  <rect class="r" x="644" y="88" width="36" height="36"/>
+  <rect class="r" x="800" y="88" width="36" height="36"/>
+  <rect class="r" x="668" y="208" width="120" height="24"/>
+  <text x="620" y="276" class="lbl">3 rects; gap split if its width &gt; C / (2·h)</text>
+
+  <text x="20" y="312" class="lbl">cost(rect) = C + 2·w·h bytes; C = fixed per-command overhead in bytes (measured constant)</text>
+  <text x="20" y="332" class="lbl">merge a, b when cost(bbox(a, b)) ≤ cost(a) + cost(b); more than MAX_RECTS → single bounding box</text>
+</svg>

@@ -1,0 +1,318 @@
+//! Shared display state and the serial worker, the only thread that touches the port.
+
+use std::panic::{self, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::process;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::constants::{BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, MAX_RECTS, ORIENTATION, POLL_INTERVAL};
+use crate::diff::diff;
+use crate::fb::Framebuffer;
+use crate::proto::{self, Rect};
+use crate::serial::Port;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Power {
+    On,
+    Off,
+    /// Off until the first drawing request, then `On` (`--initial-power first-image`).
+    OffUntilImage,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct FlushReport {
+    pub rects: usize,
+    pub bytes: usize,
+    pub ms: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Stats {
+    pub flushes: u64,
+    pub commands: u64,
+    pub bytes: u64,
+    pub connects: u64,
+    pub last_flush: FlushReport,
+}
+
+pub struct State {
+    /// Content clients want on the display.
+    pub desired: Framebuffer,
+    /// Incremented on every accepted change (pixels, power, brightness, refresh).
+    pub write_gen: u64,
+    /// Highest `write_gen` whose content has been handed to the device.
+    pub flushed_gen: u64,
+    pub power: Power,
+    pub brightness: u8,
+    /// Forget what the panel shows and send everything again.
+    pub refresh: bool,
+    pub connected: bool,
+    pub sub_revision: Option<&'static str>,
+    pub stats: Stats,
+}
+
+impl State {
+    /// Initial state: nothing flushed, not connected.
+    pub fn new(desired: Framebuffer, power: Power, brightness: u8) -> State {
+        State {
+            desired,
+            write_gen: 0,
+            flushed_gen: 0,
+            power,
+            brightness,
+            refresh: false,
+            connected: false,
+            sub_revision: None,
+            stats: Stats::default(),
+        }
+    }
+}
+
+pub struct Shared {
+    state: Mutex<State>,
+    /// Signals both directions: new work for the worker, finished flushes for waiters.
+    pub cv: Condvar,
+}
+
+impl Shared {
+    pub fn new(state: State) -> Shared {
+        Shared { state: Mutex::new(state), cv: Condvar::new() }
+    }
+
+    /// Locks the state. A panic in another thread does not make the state unusable:
+    /// every update is complete before the lock is released.
+    pub fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct Worker {
+    shared: Arc<Shared>,
+    device: PathBuf,
+    port: Option<Port>,
+    /// What the panel shows; meaningful only when `panel_valid`.
+    panel: Framebuffer,
+    panel_valid: bool,
+    /// Last power/brightness sent since (re)connect; `None` = unknown.
+    applied_on: Option<bool>,
+    applied_brightness: Option<u8>,
+    last_open_error: Option<String>,
+}
+
+/// Starts the serial worker. It runs for the life of the process; if it panics, the
+/// process exits with status 1 (requests could not be served without it), so a service
+/// manager can restart the daemon.
+pub fn spawn(shared: Arc<Shared>, device: PathBuf) -> thread::JoinHandle<()> {
+    let mut w = Worker {
+        shared,
+        device,
+        port: None,
+        panel: Framebuffer::new(DISPLAY.0, DISPLAY.1, 0),
+        panel_valid: false,
+        applied_on: None,
+        applied_brightness: None,
+        last_open_error: None,
+    };
+    thread::Builder::new()
+        .name("serial".into())
+        .spawn(move || {
+            // the panic message has already been printed by the default hook
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                loop {
+                    w.step();
+                }
+            }));
+            eprintln!("lcdd: serial worker failed; exiting");
+            process::exit(1);
+        })
+        .expect("spawn serial worker")
+}
+
+impl Worker {
+    fn step(&mut self) {
+        if self.port.is_none() && !self.connect() {
+            thread::sleep(POLL_INTERVAL);
+            return;
+        }
+
+        let shared = Arc::clone(&self.shared);
+        let mut st = shared.lock();
+        while !self.has_work(&st) {
+            let (guard, timeout) = shared.cv.wait_timeout(st, POLL_INTERVAL).unwrap_or_else(|e| e.into_inner());
+            st = guard;
+            if timeout.timed_out() && !self.has_work(&st) {
+                drop(st);
+                if self.port.as_ref().is_some_and(Port::hung_up) {
+                    self.disconnect("device hung up");
+                }
+                return;
+            }
+        }
+
+        // snapshot under the lock, send without it
+        let generation = st.write_gen;
+        let want_on = st.power == Power::On;
+        let brightness = st.brightness;
+        if st.refresh {
+            st.refresh = false;
+            self.panel_valid = false;
+        }
+        let rects = diff(&st.desired, self.panel_valid.then_some(&self.panel), CMD_OVERHEAD_BYTES, MAX_RECTS);
+        let pieces: Vec<(Rect, Vec<u16>)> = rects.into_iter().map(|r| (r, st.desired.read_rect(r))).collect();
+        drop(st);
+
+        let t0 = Instant::now();
+        match self.send(want_on, brightness, &pieces) {
+            Ok((commands, bytes)) => {
+                for (r, px) in &pieces {
+                    self.panel.write_rect(*r, px);
+                }
+                self.panel_valid = true;
+                let report = FlushReport { rects: pieces.len(), bytes, ms: t0.elapsed().as_secs_f64() * 1e3 };
+                let mut st = self.shared.lock();
+                st.flushed_gen = st.flushed_gen.max(generation);
+                st.stats.flushes += 1;
+                st.stats.commands += commands;
+                st.stats.bytes += bytes as u64;
+                st.stats.last_flush = report;
+                drop(st);
+                self.shared.cv.notify_all();
+            }
+            Err(e) => self.disconnect(&format!("write failed: {e}")),
+        }
+    }
+
+    fn has_work(&self, st: &State) -> bool {
+        st.write_gen != st.flushed_gen
+            || st.refresh
+            // after (re)connect: draw the full frame, also while the screen is off
+            || !self.panel_valid
+            || self.applied_on != Some(st.power == Power::On)
+            // brightness is sent only while the screen is on (see `send`)
+            || (st.power == Power::On && self.applied_brightness != Some(st.brightness))
+    }
+
+    /// Order: screen off first, pixels while the screen state is unchanged, screen on,
+    /// brightness last. The panel keeps pixels sent while it is off (verified with
+    /// `lcdd probe`), so turning on never shows a partially drawn frame.
+    ///
+    /// SET_BRIGHTNESS is sent only while the screen is on. Measured on the device: a
+    /// SET_BRIGHTNESS or SET_ORIENTATION sent while the screen is off switches the backlight
+    /// on again, and a later SCREEN_OFF leaves the backlight lit until SET_BRIGHTNESS has been
+    /// sent with the screen on (docs/DESIGN.md §3.3). A brightness change made while off is
+    /// kept and sent right after SCREEN_ON.
+    fn send(&mut self, want_on: bool, brightness: u8, pieces: &[(Rect, Vec<u16>)]) -> std::io::Result<(u64, usize)> {
+        let port = self.port.as_mut().expect("connected");
+        let mut commands = 0;
+        let mut bytes = 0;
+
+        if !want_on && self.applied_on != Some(false) {
+            port.write_all(&proto::screen_off())?;
+            self.applied_on = Some(false);
+            commands += 1;
+            bytes += 6;
+        }
+        let mut payload = Vec::new();
+        for (r, px) in pieces {
+            payload.clear();
+            for p in px {
+                payload.extend_from_slice(&p.to_le_bytes());
+            }
+            // header in its own write(), payload in chunks, as the Python implementation does
+            port.write_all(&r.bitmap_header())?;
+            port.write_chunked(&payload, BITMAP_CHUNK)?;
+            commands += 1;
+            bytes += 6 + payload.len();
+        }
+        port.drain()?;
+
+        if want_on && self.applied_on != Some(true) {
+            port.write_all(&proto::screen_on())?;
+            self.applied_on = Some(true);
+            commands += 1;
+            bytes += 6;
+        }
+        if want_on && self.applied_brightness != Some(brightness) {
+            // the level is validated before it reaches the state
+            port.write_all(&proto::brightness(brightness).expect("brightness 0..100"))?;
+            self.applied_brightness = Some(brightness);
+            commands += 1;
+            bytes += 6;
+        }
+        port.drain()?;
+        Ok((commands, bytes))
+    }
+
+    fn connect(&mut self) -> bool {
+        let mut port = match Port::open(&self.device) {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = e.to_string();
+                if self.last_open_error.as_deref() != Some(&msg) {
+                    eprintln!("lcdd: cannot open {}: {msg} (retrying)", self.device.display());
+                    self.last_open_error = Some(msg);
+                }
+                return false;
+            }
+        };
+        self.last_open_error = None;
+
+        let sub_revision = match init(&mut port) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("lcdd: {}: initialization failed: {e}", self.device.display());
+                return false;
+            }
+        };
+        if sub_revision.is_none() {
+            eprintln!("lcdd: warning: unexpected HELLO reply, assuming a 320x480 rev. A display");
+        }
+
+        self.port = Some(port);
+        self.panel_valid = false;
+        // init() switched the screen off; brightness is unknown until sent
+        self.applied_on = Some(false);
+        self.applied_brightness = None;
+
+        let mut st = self.shared.lock();
+        st.connected = true;
+        st.sub_revision = sub_revision;
+        st.stats.connects += 1;
+        drop(st);
+        self.shared.cv.notify_all();
+        eprintln!("lcdd: connected to {} ({})", self.device.display(), sub_revision.unwrap_or("unknown"));
+        true
+    }
+
+    fn disconnect(&mut self, reason: &str) {
+        eprintln!("lcdd: {}: {reason}; reconnecting", self.device.display());
+        self.port = None;
+        self.panel_valid = false;
+        self.applied_on = None;
+        self.applied_brightness = None;
+        let mut st = self.shared.lock();
+        st.connected = false;
+        drop(st);
+        self.shared.cv.notify_all();
+    }
+}
+
+/// HELLO, orientation, screen off (hides the white power-up screen).
+/// SCREEN_OFF comes last: other commands sent after it switch the backlight on again.
+fn init(port: &mut Port) -> std::io::Result<Option<&'static str>> {
+    port.write_all(&proto::hello())?;
+    let mut reply = [0u8; 6];
+    let n = port.read_timeout(&mut reply)?;
+    port.flush_input()?;
+    let sub_revision = (n == 6 && reply == proto::HELLO_USBMONITOR_3_5).then_some("USBMONITOR_3_5");
+
+    port.write_all(&proto::set_orientation(ORIENTATION))?;
+    port.write_all(&proto::screen_off())?;
+    port.drain()?;
+    Ok(sub_revision)
+}

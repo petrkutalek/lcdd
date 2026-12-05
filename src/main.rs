@@ -1,0 +1,78 @@
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use lcdd::cli::{self, DaemonArgs, InitialPower};
+use lcdd::constants::{DISPLAY, SPLASH_PNG};
+use lcdd::fb::Framebuffer;
+use lcdd::worker::{self, Power, Shared, State};
+#[cfg(feature = "hw-tools")]
+use lcdd::{bench, probe};
+use lcdd::{http, proto, service};
+
+fn main() -> ExitCode {
+    let cmd = match cli::parse(std::env::args().skip(1)) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("lcdd: {e}\n\n{}", cli::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+
+    let result = match cmd {
+        cli::Command::Help => {
+            println!("{}", cli::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        cli::Command::Version => {
+            println!("lcdd {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        #[cfg(feature = "hw-tools")]
+        cli::Command::Bench(a) => bench::run(&a.device, a.brightness).map_err(|e| with_device(&a.device, e)),
+        #[cfg(feature = "hw-tools")]
+        cli::Command::Probe(a) => probe::run(&a.device, a.brightness).map_err(|e| with_device(&a.device, e)),
+        #[cfg(not(feature = "hw-tools"))]
+        cli::Command::Bench(_) | cli::Command::Probe(_) => {
+            eprintln!(
+                "lcdd: bench and probe are not in this build; rebuild with: cargo build --release --features hw-tools"
+            );
+            return ExitCode::from(2);
+        }
+        cli::Command::Daemon(a) => daemon(a),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("lcdd: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(feature = "hw-tools")]
+fn with_device(device: &std::path::Path, e: std::io::Error) -> std::io::Error {
+    std::io::Error::new(e.kind(), format!("{}: {e}", device.display()))
+}
+
+fn daemon(a: DaemonArgs) -> std::io::Result<()> {
+    let (r, g, b) = a.background;
+    let desired = Framebuffer::new(DISPLAY.0, DISPLAY.1, proto::rgb565(r, g, b));
+    let power = match a.initial_power {
+        InitialPower::On | InitialPower::Splash => Power::On,
+        InitialPower::Off => Power::Off,
+        InitialPower::FirstImage => Power::OffUntilImage,
+    };
+    let shared = Arc::new(Shared::new(State::new(desired, power, a.brightness)));
+
+    let service = Arc::new(service::Service::new(Arc::clone(&shared)));
+    if a.initial_power == InitialPower::Splash {
+        // before the worker starts, so the first flush already carries the splash
+        service
+            .draw_image(0, 0, DISPLAY.0, DISPLAY.1, SPLASH_PNG, false)
+            .map_err(|e| std::io::Error::other(format!("built-in splash screen: {e}")))?;
+    }
+
+    // the worker runs for the life of the process (see worker::spawn)
+    let _worker = worker::spawn(shared, a.device.clone());
+    http::serve(service, a.listen, a.max_body)
+}
