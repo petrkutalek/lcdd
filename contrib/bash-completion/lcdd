@@ -1,0 +1,97 @@
+# bash completion for lcdd(8); needs the bash-completion package.
+# Install as /usr/local/share/bash-completion/completions/lcdd
+# (or /usr/share/bash-completion/completions/lcdd).
+
+_lcdd()
+{
+    local cur prev words cword
+    # device paths and --listen values contain ':', keep it inside a word
+    _init_completion -n : || return
+
+    # first word after "lcdd" may select a hardware tool (feature hw-tests)
+    local sub="" i
+    if ((cword > 1)); then
+        case ${words[1]} in
+            bench | probe) sub=${words[1]} ;;
+        esac
+    fi
+
+    case $prev in
+        --brightness)
+            COMPREPLY=($(compgen -W '0 10 20 30 40 50 60 70 80 90 100' -- "$cur"))
+            return
+            ;;
+        --initial-power)
+            [[ -z $sub ]] && COMPREPLY=($(compgen -W 'off on first-image splash' -- "$cur"))
+            return
+            ;;
+        --background)
+            return
+            ;;
+        --listen)
+            if [[ -z $sub ]]; then
+                COMPREPLY=($(compgen -W '127.0.0.1:8523 0.0.0.0:8523 [::1]:8523 [::]:8523' -- "$cur"))
+                __ltrim_colon_completions "$cur"
+            fi
+            return
+            ;;
+        -h | --help | -V | --version)
+            return
+            ;;
+    esac
+
+    # options already given and the device, if any
+    local -A seen=()
+    local have_device="" skip=""
+    for ((i = 1; i < cword; i++)); do
+        if [[ -n $skip ]]; then
+            skip=""
+            continue
+        fi
+        case ${words[i]} in
+            --listen | --brightness | --background | --initial-power)
+                seen[${words[i]}]=1
+                skip=1
+                ;;
+            -*) ;;
+            *)
+                if ((i == 1)) && [[ -n $sub ]]; then
+                    continue
+                fi
+                have_device=1
+                ;;
+        esac
+    done
+
+    if [[ $cur == -* ]]; then
+        local opts="--brightness" o
+        [[ -z $sub ]] && opts+=" --listen --background --initial-power"
+        local avail=""
+        for o in $opts; do
+            [[ -z ${seen[$o]-} ]] && avail+=" $o"
+        done
+        ((cword == 1)) && avail+=" --help --version"
+        COMPREPLY=($(compgen -W "$avail" -- "$cur"))
+        return
+    fi
+
+    [[ -n $have_device ]] && return
+
+    if ((cword == 1)); then
+        COMPREPLY=($(compgen -W 'bench probe' -- "$cur"))
+    fi
+
+    # the display: its stable /dev/serial names and ttyACM devices first
+    if [[ -z $cur ]]; then
+        local dev
+        for dev in /dev/serial/by-path/* /dev/serial/by-id/* /dev/ttyACM*; do
+            [[ -e $dev ]] && COMPREPLY+=("$dev")
+        done
+        ((${#COMPREPLY[@]} > (cword == 1 ? 2 : 0))) && return
+    fi
+    _filedir
+    __ltrim_colon_completions "$cur"
+} &&
+    complete -F _lcdd lcdd
+
+# ex: filetype=sh

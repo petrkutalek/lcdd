@@ -97,3 +97,36 @@ fn run(lcd: &HttpLcd) -> io::Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // the man page and the bash completion follow USAGE and the crate version
+    #[test]
+    fn man_page_and_completion() {
+        let man = include_str!("../../contrib/man/lcdd-mcp.1");
+        let completion = include_str!("../../contrib/bash-completion/lcdd-mcp");
+        let th = man.lines().find(|l| l.starts_with(".TH ")).expect(".TH line");
+        assert!(th.contains(&format!("\"lcdd {}\"", env!("CARGO_PKG_VERSION"))), "{th}");
+        let opts: Vec<&str> = USAGE
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|w| w.starts_with("--") && w.len() > 2)
+            .collect();
+        assert!(opts.contains(&"--daemon"));
+        for opt in opts {
+            assert!(man.contains(&opt.replace('-', "\\-")), "{opt} not in lcdd-mcp.1");
+            assert!(completion.contains(opt), "{opt} not in the bash completion");
+        }
+    }
+
+    #[test]
+    fn args() {
+        assert!(matches!(parse_args(Vec::new()), Ok(Command::Run(a)) if a.port() == 8523));
+        assert!(matches!(parse_args(["--daemon".into(), "[::1]:1".into()]), Ok(Command::Run(a)) if a.port() == 1));
+        assert!(matches!(parse_args(["--help".into()]), Ok(Command::Help)));
+        assert!(matches!(parse_args(["-V".into()]), Ok(Command::Version)));
+        assert!(parse_args(["--daemon".into()]).is_err());
+        assert!(parse_args(["x".into()]).is_err());
+    }
+}

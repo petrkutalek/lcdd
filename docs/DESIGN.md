@@ -665,11 +665,14 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/bench.rs` | benchmark (feature `hw-tests`) | done |
 | `src/probe.rs` | interactive hardware checks (feature `hw-tests`) | done |
 | `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp` | done |
+| `contrib/man/lcdd.8`, `contrib/man/lcdd-mcp.1` | man pages (man(7) macros) | done, `mandoc -T lint`; options and version checked by `cargo test` |
+| `contrib/bash-completion/lcdd`, `contrib/bash-completion/lcdd-mcp` | bash completions (need the `bash-completion` package) | done, `tests/completion.sh`; options checked by `cargo test` |
+| `tests/completion.sh` | test of the bash completions without a terminal | done |
 | `assets/splash.svg`, `assets/splash.png` | splash screen source and the embedded PNG | done |
 | `tools/anim.py` | animation over the HTTP API, shows the bytes sent per frame | done, tested against the simulated display |
 | `tools/testpat.py`, `assets/testpat_rgb565/` | panel test patterns (exact RGB565) and their generator | done |
 | `docs/hero.png` | README picture: rendering of the module with the splash screen | done |
 | `docs/API.md`, `docs/openapi.yaml` | HTTP API reference for client authors and LLMs; OpenAPI 3.1 | done, validated |
 | `CHANGELOG.md` | release notes; the version is set in `Cargo.toml` | done |
-| `.github/workflows/release.yml` | release on version tags: lints, tests, static binaries for amd64, arm64 and armv7 | done, cross builds and e2e (amd64; arm64 and armv7 under qemu) checked locally |
+| `.github/workflows/release.yml` | release on version tags: lints, tests, static binaries for amd64, arm64 and armv7, with man pages and bash completions in the archive | done, cross builds and e2e (amd64; arm64 and armv7 under qemu) checked locally |
 | `rustfmt.toml` | code formatting (`cargo fmt`, line width 120) | – |

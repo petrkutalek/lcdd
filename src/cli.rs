@@ -241,4 +241,38 @@ mod tests {
         assert!(p(&["--listen"]).is_err());
         assert!(p(&["--foo", "/a"]).is_err());
     }
+
+    /// Options named in a usage text, e.g. `--listen`.
+    fn usage_options(usage: &str) -> Vec<&str> {
+        let mut v: Vec<&str> = usage
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|w| w.starts_with("--") && w.len() > 2)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    // the man page and the bash completion follow USAGE and the crate version
+    #[test]
+    fn man_page_and_completion() {
+        let man = include_str!("../contrib/man/lcdd.8");
+        let completion = include_str!("../contrib/bash-completion/lcdd");
+        let th = man.lines().find(|l| l.starts_with(".TH ")).expect(".TH line");
+        assert!(th.contains(&format!("\"lcdd {}\"", env!("CARGO_PKG_VERSION"))), "{th}");
+        let opts = usage_options(USAGE);
+        assert!(opts.contains(&"--initial-power"));
+        for opt in opts {
+            assert!(man.contains(&opt.replace('-', "\\-")), "{opt} not in lcdd.8");
+            assert!(completion.contains(opt), "{opt} not in the bash completion");
+        }
+        for mode in ["off", "on", "first-image", "splash"] {
+            assert!(man.contains(&format!(".B {}\n", mode.replace('-', "\\-"))), "{mode} not in lcdd.8");
+        }
+        assert!(completion.contains("'off on first-image splash'"), "power modes in the bash completion");
+        for sub in ["bench", "probe"] {
+            assert!(man.contains(&format!(".B {sub}\n")), "{sub} not in lcdd.8");
+            assert!(completion.contains(sub), "{sub} not in the bash completion");
+        }
+    }
 }
