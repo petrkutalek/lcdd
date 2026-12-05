@@ -1,27 +1,21 @@
-# /etc/systemd/system/lcdd.service
-# Find the device path with: ls -l /dev/serial/by-id/
 [Unit]
 Description=USB LCD display daemon (lcdd)
+# Find the device unit with: systemd-escape -p --suffix=device /dev/serial/by-id/usb-REPLACE_ME-if00
+After=dev-serial-by\x2did-usb\x2dREPLACE_ME\x2dif00.device
 
 [Service]
 Type=exec
-ExecStart=/usr/local/bin/lcdd \
-    --listen 127.0.0.1:8523 \
-    --brightness 50 \
-    --background 000000 \
-    --initial-power first-image \
-    /dev/serial/by-id/usb-REPLACE_ME-if00
+# Find the device path with: ls -l /dev/serial/by-id/
+ExecStart=/usr/local/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash /dev/serial/by-id/usb-REPLACE_ME-if00
 Restart=always
 RestartSec=2
 
-# user and device access
 DynamicUser=yes
 # group that owns /dev/ttyACM* (Debian/Ubuntu/Fedora: dialout, Arch: uucp)
 SupplementaryGroups=dialout
 DevicePolicy=closed
 DeviceAllow=char-ttyACM rw
 
-# file system: no file access needed at runtime
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -29,7 +23,6 @@ ProtectProc=invisible
 ProcSubset=pid
 UMask=0077
 
-# kernel and process
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
@@ -49,14 +42,15 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
 
-# network: TCP on loopback only
+# network: TCP on loopback and the local subnet; narrow the subnet to match yours
 RestrictAddressFamilies=AF_INET AF_INET6
 IPAddressDeny=any
 IPAddressAllow=localhost
+IPAddressAllow=192.168.0.0/16
 
-# resources: main + worker + 4 HTTP threads; decoder limit 16 MiB per request
-TasksMax=16
+# resources: 11 threads when idle, more with concurrent connections; decoder limit 16 MiB per request
+TasksMax=64
 MemoryMax=128M
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=dev-serial-by\x2did-usb\x2dREPLACE_ME\x2dif00.device

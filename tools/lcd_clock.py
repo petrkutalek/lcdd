@@ -152,7 +152,7 @@ class Canvas:
         return (
             b"\x89PNG\r\n\x1a\n"
             + chunk(b"IHDR", header)
-            + chunk(b"IDAT", zlib.compress(raw, 1))
+            + chunk(b"IDAT", zlib.compress(raw, 2))
             + chunk(b"IEND", b"")
         )
 
@@ -223,7 +223,7 @@ def post_json(conn: http.client.HTTPConnection, path: str, payload: dict) -> Non
 
 
 def run(conn: http.client.HTTPConnection, brightness: int | None) -> None:
-    image_path = f"/image?x=0&y=0&w={WIDTH}&h={HEIGHT}"
+    image_path = f"/image?x=0&y=0&w={WIDTH}&h={HEIGHT}&wait=0"
     configured = False
     last_error = None
 

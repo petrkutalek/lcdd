@@ -237,33 +237,27 @@ Details, error handling and a message trace for an in-house client: [docs/DESIGN
 
 ## systemd
 
-The unit file is [contrib/lcdd.service](contrib/lcdd.service):
+The unit file is [contrib/lcdd.service](contrib/lcdd.service). Install it as `/etc/systemd/system/lcdd.service`:
 
 ```ini
-# /etc/systemd/system/lcdd.service
-# Find the device path with: ls -l /dev/serial/by-id/
 [Unit]
 Description=USB LCD display daemon (lcdd)
+# Find the device unit with: systemd-escape -p --suffix=device /dev/serial/by-id/usb-REPLACE_ME-if00
+After=dev-serial-by\x2did-usb\x2dREPLACE_ME\x2dif00.device
 
 [Service]
 Type=exec
-ExecStart=/usr/local/bin/lcdd \
-    --listen 127.0.0.1:8523 \
-    --brightness 50 \
-    --background 000000 \
-    --initial-power first-image \
-    /dev/serial/by-id/usb-REPLACE_ME-if00
+# Find the device path with: ls -l /dev/serial/by-id/
+ExecStart=/usr/local/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash /dev/serial/by-id/usb-REPLACE_ME-if00
 Restart=always
 RestartSec=2
 
-# user and device access
 DynamicUser=yes
 # group that owns /dev/ttyACM* (Debian/Ubuntu/Fedora: dialout, Arch: uucp)
 SupplementaryGroups=dialout
 DevicePolicy=closed
 DeviceAllow=char-ttyACM rw
 
-# file system: no file access needed at runtime
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -271,7 +265,6 @@ ProtectProc=invisible
 ProcSubset=pid
 UMask=0077
 
-# kernel and process
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
@@ -291,24 +284,88 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
 
-# network: TCP on loopback only
+# network: TCP on loopback and the local subnet; narrow the subnet to match yours
 RestrictAddressFamilies=AF_INET AF_INET6
 IPAddressDeny=any
 IPAddressAllow=localhost
+IPAddressAllow=192.168.0.0/16
 
-# resources: main + worker + 4 HTTP threads; decoder limit 16 MiB per request
-TasksMax=16
+# resources: 11 threads when idle, more with concurrent connections; decoder limit 16 MiB per request
+TasksMax=64
 MemoryMax=128M
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=dev-serial-by\x2did-usb\x2dREPLACE_ME\x2dif00.device
 ```
 
-Use the `/dev/serial/by-id/...` path. It stays the same when the device re-enumerates as `ttyACM1` after a replug. The daemon starts without the device and opens it once it appears.
+### What differs from the daemon defaults
 
-```bash
-sudo install -m 0644 contrib/lcdd.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now lcdd
-```
+| Setting | Daemon default | Unit |
+|---|---|---|
+| `--listen` | `127.0.0.1:8523` | `0.0.0.0:8523` (all IPv4 interfaces) |
+| `--brightness` | `50` | `30` |
+| `--initial-power` | `first-image` | `splash` |
+
+### Network access
+
+The HTTP API has **no authentication and no TLS**. With this unit, every host in `192.168.0.0/16` can draw on the display, switch it off and read its content.
+
+- `IPAddressDeny=any` with the two `IPAddressAllow=` lines limits traffic to loopback and `192.168.0.0/16`. Change the subnet to match your network, as narrow as possible.
+- For local use only, set `--listen 127.0.0.1:8523` and remove `IPAddressAllow=192.168.0.0/16`.
+- Remote clients must address the daemon by IP, e.g. `http://192.168.1.10:8523/status`. A host name other than `localhost` in the `Host` header is refused (403).
+
+### Start and device binding
+
+- `After=` orders the service after the serial device unit when both are being started.
+- `WantedBy=` the device unit makes systemd start the service when the display appears, at boot or on plug-in. It is not started with `multi-user.target`.
+- Unplugging does not stop the service. The daemon keeps running and reopens the device after a replug.
+- `Restart=always` with `RestartSec=2` restarts the daemon if the process exits.
+
+### Sandbox
+
+- `DynamicUser=yes` runs the daemon as a temporary unprivileged user. `SupplementaryGroups=` gives it access to the serial device: `dialout` on Debian, Ubuntu and Fedora, `uucp` on Arch.
+- `DevicePolicy=closed` with `DeviceAllow=char-ttyACM rw` permits ttyACM devices in addition to the standard pseudo-devices such as `/dev/null`.
+- The `Protect*`, `Restrict*`, capability and system call settings limit access to the file system and the kernel.
+- `TasksMax=64` and `MemoryMax=128M` limit resources. An idle daemon already has 11 threads, and the HTTP library adds threads for concurrent connections. When the limit is reached, the daemon can stop accepting connections while the process stays alive, so `Restart=` does not help. Raise `TasksMax=` if several clients connect at once.
+
+### Install
+
+Use the `/dev/serial/by-id/...` path. It stays the same when the device re-enumerates as `ttyACM1` after a replug.
+
+1. Find the device path:
+
+   ```bash
+   ls -l /dev/serial/by-id/
+   ```
+
+2. Get the name of its device unit (use your path):
+
+   ```bash
+   systemd-escape -p --suffix=device /dev/serial/by-id/usb-REPLACE_ME-if00
+   ```
+
+3. Copy the unit file. In a release archive it is `lcdd.service` in the top directory.
+
+   ```bash
+   sudo install -m 0644 contrib/lcdd.service /etc/systemd/system/lcdd.service
+   ```
+
+4. Edit `/etc/systemd/system/lcdd.service`:
+
+   - in `ExecStart=`, replace the device path,
+   - in `After=` and `WantedBy=`, replace `dev-serial-by\x2did-usb\x2dREPLACE_ME\x2dif00.device` with the output of step 2, keeping the `\x2d` sequences as printed,
+   - check the group and the subnet.
+
+5. Check, enable and start:
+
+   ```bash
+   sudo systemd-analyze verify /etc/systemd/system/lcdd.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now lcdd
+   journalctl -u lcdd -f
+   ```
+
+After changing `WantedBy=` in an already enabled unit, run `sudo systemctl daemon-reload && sudo systemctl reenable lcdd`.
 
 ## Dependencies
 

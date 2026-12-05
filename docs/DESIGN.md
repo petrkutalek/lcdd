@@ -252,7 +252,7 @@ The parser uses std only. Unknown options, duplicated options, missing or out-of
 
 ## 8. Security
 
-- The daemon listens on loopback by default.
+- The daemon listens on loopback by default. The unit in `contrib/` listens on `0.0.0.0` and the API has no authentication, so the `IPAddressAllow=` lines decide who can use it.
 - The serial device is opened with `O_NOCTTY` and `TIOCEXCL`, so a second process cannot open it.
 - Limits: request body (`--max-body`), image dimensions and decoder allocations (`image::Limits`: at most 320×480 and 16 MiB), and coordinate checks with overflow-free arithmetic.
 - Browser protection: `Origin` and `Host` checks, plus required content types (§6).
@@ -260,7 +260,7 @@ The parser uses std only. Unknown options, duplicated options, missing or out-of
 - No file access at runtime. That allows the strict systemd sandbox shown in the README:
   - `ProtectSystem=strict`,
   - `DevicePolicy=closed` with `DeviceAllow=char-ttyACM rw` (`PrivateDevices=yes` would hide the tty),
-  - `IPAddressAllow=localhost`,
+  - `IPAddressDeny=any` with `IPAddressAllow=` for `localhost` and `192.168.0.0/16`,
   - `SystemCallFilter=@system-service`,
   - `MemoryDenyWriteExecute=yes`.
 - The process command line is readable by every local user (`/proc/<pid>/cmdline`, unless `/proc` is mounted with `hidepid`). The current options contain no secrets.

@@ -2,6 +2,15 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
+## Unreleased
+
+- systemd unit (`contrib/lcdd.service`):
+  - listens on `0.0.0.0:8523`, access limited to loopback and `192.168.0.0/16`,
+  - brightness 30, splash screen at start,
+  - started by the serial device unit instead of `multi-user.target`,
+  - `TasksMax` raised from 16 to 64.
+- README: systemd section rewritten to match the unit.
+
 ## 1.0.0 – 2026-12-05
 
 First release.
