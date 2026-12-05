@@ -337,8 +337,8 @@ mod tests {
         while s.shared.lock().write_gen == 0 {
             tokio::task::yield_now().await;
         }
-        s.shared.publish_flush(0, 1, FlushReport { rects: 7, bytes: 6, ms: 1.0 });
-        s.shared.publish_flush(1, 2, FlushReport { rects: 9, bytes: 6, ms: 1.0 });
+        s.shared.publish_flush(0, 1, FlushReport { rects: 7, bytes: 6, ms: 1 });
+        s.shared.publish_flush(1, 2, FlushReport { rects: 9, bytes: 6, ms: 1 });
         let r = waiter.await.unwrap().unwrap();
         assert!(r.flushed);
         assert_eq!(r.flush.unwrap().rects, 7);

@@ -2,6 +2,10 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
+## Unreleased
+
+- HTTP API: `ms` in flush reports (`flush`, `stats.last_flush`) is an integer, the transfer duration rounded to the nearest millisecond (was a floating-point number).
+
 ## 2.0.0 – 2026-12-05
 
 - `lcdd`: HTTP daemon for 3.5" USB LCD modules (Turing Smart Screen / UsbMonitor rev. A, 320×480).

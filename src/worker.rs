@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -32,7 +32,8 @@ pub enum Power {
 pub struct FlushReport {
     pub rects: usize,
     pub bytes: usize,
-    pub ms: f64,
+    /// Transfer duration in whole milliseconds, rounded to the nearest.
+    pub ms: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -236,7 +237,7 @@ impl Worker {
                     self.panel.write_rect(*r, px);
                 }
                 self.panel_valid = true;
-                let report = FlushReport { rects: pieces.len(), bytes, ms: t0.elapsed().as_secs_f64() * 1e3 };
+                let report = FlushReport { rects: pieces.len(), bytes, ms: round_ms(t0.elapsed()) };
                 let mut st = self.shared.lock();
                 let previous = st.flushed_gen;
                 st.flushed_gen = previous.max(generation);
@@ -380,12 +381,29 @@ fn init(port: &mut Port) -> std::io::Result<Option<&'static str>> {
     Ok(sub_revision)
 }
 
+/// Rounds a duration to the nearest whole millisecond.
+fn round_ms(d: Duration) -> u64 {
+    // u128 -> u64: a flush never takes 584 million years
+    ((d.as_micros() + 500) / 1000) as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn round_ms_rounds_to_nearest() {
+        assert_eq!(round_ms(Duration::from_micros(0)), 0);
+        assert_eq!(round_ms(Duration::from_micros(120)), 0);
+        assert_eq!(round_ms(Duration::from_micros(499)), 0);
+        assert_eq!(round_ms(Duration::from_micros(500)), 1);
+        assert_eq!(round_ms(Duration::from_micros(16_200)), 16);
+        assert_eq!(round_ms(Duration::from_micros(9_800)), 10);
+        assert_eq!(round_ms(Duration::from_millis(1_246)), 1_246);
+    }
+
     fn report(rects: usize) -> FlushReport {
-        FlushReport { rects, bytes: 0, ms: 0.0 }
+        FlushReport { rects, bytes: 0, ms: 0 }
     }
 
     #[test]

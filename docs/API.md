@@ -86,7 +86,7 @@ Response `200`, `application/json`:
     "commands": 30,
     "bytes": 401234,
     "connects": 1,
-    "last_flush": {"rects": 1, "bytes": 2406, "ms": 9.8}
+    "last_flush": {"rects": 1, "bytes": 2406, "ms": 10}
   }
 }
 ```
@@ -162,7 +162,7 @@ Rules:
 Response with `wait=1` (default): `200`, *draw result*:
 
 ```json
-{"flushed": true, "flush": {"rects": 1, "bytes": 4006, "ms": 16.2}}
+{"flushed": true, "flush": {"rects": 1, "bytes": 4006, "ms": 16}}
 ```
 
 Response with `wait=0`: `202`:
@@ -177,7 +177,7 @@ Response with `wait=0`: `202`:
 |---|---|---|
 | `rects` | integer | rectangles sent in that transfer (0 if nothing changed) |
 | `bytes` | integer | bytes sent to the device |
-| `ms` | number | duration of the transfer in milliseconds |
+| `ms` | integer | duration of the transfer in whole milliseconds, rounded to the nearest |
 
 The transfer can include changes of other requests made at the same time.
 

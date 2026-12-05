@@ -443,6 +443,8 @@ def run_tests(fake, mcp_binary):
             img.putpixel((xx, yy), (xx * 6, yy * 8, 200, 255 if xx < 20 else 120))
     s, r = request("POST", "/image?x=10&y=20&w=40&h=30", png(img), {"Content-Type": "image/png"})
     check("first image 200 flushed", s == 200 and r["flushed"], (s, r))
+    check("flush ms is an integer", type(r["flush"]["ms"]) is int and r["flush"]["ms"] >= 0, r)
+    check("last_flush ms is an integer", type(request("GET", "/status")[1]["stats"]["last_flush"]["ms"]) is int)
     ev = fake.take_events()
     check("bitmap, then ON, then brightness 40 %", ev[-2:] == ["ON", ("BRIGHTNESS", 153)]
           and any(e[0] == "BITMAP" for e in ev[:-2] if isinstance(e, tuple)), ev)
