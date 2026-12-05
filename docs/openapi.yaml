@@ -261,7 +261,7 @@ components:
       properties:
         rects: { type: integer, minimum: 0, description: "rectangles sent (0 if nothing changed)" }
         bytes: { type: integer, minimum: 0, description: "bytes sent to the device" }
-        ms: { type: number, minimum: 0, description: "duration in milliseconds" }
+        ms: { type: integer, minimum: 0, description: "duration in whole milliseconds, rounded to the nearest" }
     DrawResult:
       type: object
       required: [flushed, flush]
@@ -303,7 +303,7 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/DrawResult" }
-          example: { flushed: true, flush: { rects: 1, bytes: 4006, ms: 16.2 } }
+          example: { flushed: true, flush: { rects: 1, bytes: 4006, ms: 16 } }
     Accepted:
       description: Change accepted, not yet sent (wait=0).
       content:

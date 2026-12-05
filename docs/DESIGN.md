@@ -202,7 +202,7 @@ Request rules:
 Draw result:
 
 ```json
-{"flushed": true, "flush": {"rects": 2, "bytes": 2444, "ms": 10.1}}
+{"flushed": true, "flush": {"rects": 2, "bytes": 2444, "ms": 10}}
 ```
 
 `flush` describes the flush that carried the change. Several requests may have been coalesced into it. With `wait=0` the response is `{"flushed": false, "flush": null}`.
@@ -213,7 +213,7 @@ Status:
 {"connected": true, "sub_revision": "USBMONITOR_3_5", "width": 320, "height": 480,
  "orientation": "portrait", "power": "on", "brightness": 50,
  "stats": {"flushes": 12, "commands": 30, "bytes": 401234, "connects": 1,
-           "last_flush": {"rects": 1, "bytes": 2406, "ms": 9.8}}}
+           "last_flush": {"rects": 1, "bytes": 2406, "ms": 10}}}
 ```
 
 ### Error codes

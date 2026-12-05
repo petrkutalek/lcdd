@@ -146,7 +146,7 @@ def main():
                 total_rects += rects
                 total_bytes += sent
                 total_ms += ms
-                line = f"{frames:6} {rects:5} {sent:7} {ms:8.1f} {100 * sent / FULL_FRAME_BYTES:8.1f}%"
+                line = f"{frames:6} {rects:5} {sent:7} {ms:8} {100 * sent / FULL_FRAME_BYTES:8.1f}%"
                 # on a terminal, overwrite one line (\r, then clear to the end of the line)
                 if tty:
                     print(f"\r{line}\x1b[K", end="", flush=True)
