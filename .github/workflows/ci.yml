@@ -1,6 +1,6 @@
 # Lints and tests pull requests (including those opened by Dependabot).
 # Mirrors the amd64 job of release.yml.
-name: ci
+name: CI
 
 on:
   pull_request:
