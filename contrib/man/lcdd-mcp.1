@@ -1,0 +1,108 @@
+.\" Man page for lcdd-mcp. Check with: mandoc -T lint lcdd-mcp.1
+.TH LCDD\-MCP 1 2026-12-05 "lcdd 2.0.0" "User Commands"
+.SH NAME
+lcdd\-mcp \- MCP server that forwards tool calls to the lcdd daemon
+.SH SYNOPSIS
+.SY lcdd\-mcp
+.OP \-\-daemon addr:port
+.YS
+.SY lcdd\-mcp
+.B \-\-help
+|
+.B \-\-version
+.YS
+.SH DESCRIPTION
+.B lcdd\-mcp
+is an MCP (Model Context Protocol) server for the display driven by
+.BR lcdd (8).
+It reads newline-delimited JSON-RPC 2.0 messages from standard input, writes one
+response per line to standard output and forwards each tool call to the REST
+API of the daemon.
+Log messages go to standard error.
+.PP
+An MCP client (Claude, GitHub Copilot or an in-house client) starts it as a
+local process.
+It implements MCP specification revision 2025\-11\-25 and accepts 2025\-06\-18
+and 2025\-03\-26.
+It has no access to the serial port and keeps no state; if the daemon is not
+reachable, tool calls return an error result and the bridge keeps running.
+.SH OPTIONS
+.TP
+.BI \-\-daemon " addr" : port
+Address of the
+.BR lcdd (8)
+REST API, an IPv4 or IPv6 socket address.
+Default:
+.BR 127.0.0.1:8523 .
+.TP
+.BR \-h ", " \-\-help
+Print a usage summary and exit.
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit.
+.SH TOOLS
+.TP 16
+.B get_status
+connection, power, brightness, statistics
+.TP
+.B get_screenshot
+current content as a PNG image
+.TP
+.B set_power
+display on or off
+.TP
+.B set_brightness
+brightness 0 to 100
+.TP
+.B draw_image
+base64 PNG or JPEG image at
+.IR x ,
+.IR y ,
+exactly
+.IR w \(mu h
+pixels
+.TP
+.B fill_rect
+rectangle in one color
+.B RRGGBB
+.TP
+.B refresh
+full redraw
+.PP
+There is no text tool: the client renders text into a PNG image.
+.SH EXIT STATUS
+.TP
+.B 0
+Standard input was closed, or
+.B \-\-help
+or
+.B \-\-version
+was given.
+.TP
+.B 1
+Read or write error on standard input or output, or an input line longer than
+8 MiB.
+.TP
+.B 2
+Invalid command line.
+.SH EXAMPLES
+Register the bridge in Claude Code:
+.PP
+.RS
+.EX
+claude mcp add lcd \-\- /usr/local/bin/lcdd\-mcp \-\-daemon 127.0.0.1:8523
+.EE
+.RE
+.PP
+Configuration for clients that use the
+.B mcpServers
+format:
+.PP
+.RS
+.EX
+{ "mcpServers": { "lcd": { "command": "/usr/local/bin/lcdd\-mcp",
+    "args": ["\-\-daemon", "127.0.0.1:8523"] } } }
+.EE
+.RE
+.SH SEE ALSO
+.BR lcdd (8)

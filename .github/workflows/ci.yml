@@ -32,6 +32,13 @@ jobs:
           cargo clippy --locked --all-targets --features hw-tests -- -D warnings
           cargo test --locked --release
 
+      - name: Man pages and bash completions
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mandoc bash-completion
+          mandoc -T lint -W warning contrib/man/lcdd.8 contrib/man/lcdd-mcp.1
+          bash tests/completion.sh
+
       - name: Build
         run: cargo build --locked --release --target "$TARGET"
 

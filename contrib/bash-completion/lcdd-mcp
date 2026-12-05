@@ -1,0 +1,22 @@
+# bash completion for lcdd-mcp(1); needs the bash-completion package.
+# Install as /usr/local/share/bash-completion/completions/lcdd-mcp
+# (or /usr/share/bash-completion/completions/lcdd-mcp).
+
+_lcdd_mcp()
+{
+    local cur prev words cword
+    _init_completion -n : || return
+
+    case $prev in
+        --daemon)
+            COMPREPLY=($(compgen -W '127.0.0.1:8523 [::1]:8523' -- "$cur"))
+            __ltrim_colon_completions "$cur"
+            return
+            ;;
+    esac
+
+    ((cword == 1)) && COMPREPLY=($(compgen -W '--daemon --help --version' -- "$cur"))
+} &&
+    complete -F _lcdd_mcp lcdd-mcp
+
+# ex: filetype=sh

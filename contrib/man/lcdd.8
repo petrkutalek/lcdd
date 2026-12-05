@@ -1,0 +1,252 @@
+.\" Man page for lcdd. Check with: mandoc -T lint lcdd.8
+.TH LCDD 8 2026-12-05 "lcdd 2.0.0" "System Manager's Manual"
+.SH NAME
+lcdd \- HTTP daemon for 3.5\(dq USB LCD modules (UsbMonitor rev.\& A)
+.SH SYNOPSIS
+.SY lcdd
+.OP \-\-listen addr:port
+.OP \-\-brightness 0..100
+.OP \-\-background RRGGBB
+.OP \-\-initial\-power mode
+.I device
+.YS
+.SY lcdd
+.B bench
+.OP \-\-brightness 0..100
+.I device
+.YS
+.SY lcdd
+.B probe
+.OP \-\-brightness 0..100
+.I device
+.YS
+.SY lcdd
+.B \-\-help
+|
+.B \-\-version
+.YS
+.SH DESCRIPTION
+.B lcdd
+drives a 320\(mu480 IPS LCD module that appears as a USB CDC ACM serial
+device (USB ID 1a86:5722, usually
+.IR /dev/ttyACM* )
+and offers it over a REST API on HTTP/1.1.
+Clients can switch the display on and off, set the brightness, draw PNG or
+JPEG images at a given position, fill rectangles and read the current content
+back as a PNG image.
+.PP
+The daemon keeps the display content in memory and sends only the pixels that
+changed over the serial line.
+When the device disappears (USB unplug), the daemon keeps running, keeps
+accepting drawing requests and tries to open
+.I device
+again; after a reconnect it redraws the whole display.
+.PP
+All configuration comes from the command line.
+The daemon reads no configuration file and no environment variables.
+At runtime it opens only
+.I device
+and the listening socket.
+Log messages go to standard error.
+.PP
+The separate program
+.BR lcdd\-mcp (1)
+makes the same functions available to MCP (Model Context Protocol) clients.
+.SH OPTIONS
+.TP
+.I device
+Serial device of the display, for example
+.IR /dev/ttyACM0 ,
+.I /dev/serial/by\-path/...
+or
+.IR /dev/serial/by\-id/... .
+Required.
+The
+.I /dev/serial/
+names stay the same when the device re-enumerates under another
+.I ttyACM
+number after a replug.
+All modules of this type report the same serial number, so with more than one
+display connected only the
+.I by\-path
+names tell them apart.
+.TP
+.BI \-\-listen " addr" : port
+HTTP listen address, an IPv4 or IPv6 socket address
+(IPv6 in brackets, e.g.\&
+.BR [::1]:8523 ).
+Default:
+.BR 127.0.0.1:8523 .
+.TP
+.BI \-\-brightness " level"
+Brightness after start, 0 to 100.
+Default:
+.BR 50 .
+.TP
+.BI \-\-background " RRGGBB"
+Initial color of the display content, six hexadecimal digits.
+Default:
+.BR 000000 .
+.TP
+.BI \-\-initial\-power " mode"
+Display power after start.
+Default:
+.BR first\-image .
+.RS
+.TP 13
+.B off
+off until a client sends
+.B POST /power
+with
+.BR {"on":\ true} .
+.TP
+.B on
+on at once, showing the background.
+.TP
+.B first\-image
+off until the first
+.B /image
+or
+.B /fill
+request has been drawn, so the white power-up screen of the module and partly
+drawn frames are never visible.
+.TP
+.B splash
+on with the built-in splash screen.
+The first drawing request of a client is drawn over it.
+.RE
+.TP
+.BR \-h ", " \-\-help
+Print a usage summary and exit.
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit.
+.PP
+Every option may be given at most once.
+.SH SUBCOMMANDS
+The hardware tools are available only in builds with the cargo feature
+.BR hw\-tests .
+In other builds they exit with status 2.
+They accept only
+.B \-\-brightness
+(default 50) and
+.IR device .
+.TP
+.B bench
+Draws test patterns in portrait and landscape orientation and prints
+throughput, time per operation and the fixed per-command overhead, for two
+write modes (header and payload in separate
+.BR write (2)
+calls or in one).
+.TP
+.B probe
+Interactive checks of the power-off and brightness behavior of the module.
+Watch the display and answer each question on the terminal.
+.SH HTTP API
+.TS
+l l l.
+GET	/status	status and statistics (JSON)
+POST	/power	{"on": true|false}
+POST	/brightness	{"level": 0..100}
+POST	/image?x=&y=&w=&h=	draw a PNG or JPEG body
+POST	/fill	{"x","y","w","h","color":"RRGGBB"}
+POST	/refresh	force a full redraw
+GET	/framebuffer	current content as PNG
+.TE
+.PP
+Drawing requests
+.RB ( /image ,
+.BR /fill ,
+.BR /refresh )
+return once the data has been handed to the device (status 200), or at once
+with the query parameter
+.B wait=0
+(status 202).
+.PP
+Images must be exactly
+.IR w \(mu h
+pixels and are never scaled; PNG transparency is composited over the current
+content.
+Bodies need the matching
+.BR Content\-Type .
+Requests with an
+.B Origin
+header, or with a
+.B Host
+that is not an IP literal or
+.BR localhost ,
+are refused with status 403.
+The full reference is
+.I docs/API.md
+in the source distribution.
+.SH EXIT STATUS
+.TP
+.B 0
+.B \-\-help
+or
+.BR \-\-version ,
+or a hardware tool finished.
+.TP
+.B 1
+Runtime error, for example the listen address cannot be bound or a hardware
+tool cannot open
+.IR device .
+A missing or unplugged
+.I device
+is not an error for the daemon: it retries.
+.TP
+.B 2
+Invalid command line, or
+.B bench
+or
+.B probe
+in a build without the feature
+.BR hw\-tests .
+.SH SECURITY
+The HTTP API has no authentication and no TLS.
+Any client that can reach the listen address can draw on the display, switch it
+off and read its content.
+Keep the default loopback address, or limit access with a firewall or with
+.B IPAddressAllow=
+in the systemd unit
+.RB ( systemd.resource\-control (5)).
+.SH FILES
+.TP
+.I /etc/systemd/system/lcdd.service
+systemd unit, installed from
+.I contrib/lcdd.service
+of the source distribution.
+The service is started when the display device appears and runs in a sandbox
+under a dynamic user.
+.SH EXAMPLES
+Start the daemon on the default address with the splash screen:
+.PP
+.RS
+.EX
+lcdd \-\-initial\-power splash /dev/ttyACM0
+.EE
+.RE
+.PP
+Draw a 320\(mu60 PNG image at the top of the display:
+.PP
+.RS
+.EX
+curl \-\-data\-binary @clock.png \-H \(aqContent\-Type: image/png\(aq \e
+    \(aqhttp://127.0.0.1:8523/image?x=0&y=0&w=320&h=60\(aq
+.EE
+.RE
+.PP
+Set the brightness and save a screenshot:
+.PP
+.RS
+.EX
+curl \-H \(aqContent\-Type: application/json\(aq \-d \(aq{"level": 30}\(aq \e
+    http://127.0.0.1:8523/brightness
+curl \-s http://127.0.0.1:8523/framebuffer \-o screen.png
+.EE
+.RE
+.SH SEE ALSO
+.BR lcdd\-mcp (1),
+.BR systemd.exec (5),
+.BR tty (4),
+.BR udev (7)

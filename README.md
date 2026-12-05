@@ -68,9 +68,9 @@ The binaries are `target/release/lcdd` (daemon; with `hw-tests` also bench and p
 
 ### Prebuilt binaries
 
-Every version tag (`v2.0.0`, …) builds a GitHub release with static binaries (musl, no runtime dependencies) for `amd64` (x86_64), `arm64` (AArch64, e.g. Raspberry Pi OS 64-bit) and `armv7` (32-bit ARM with hard float, e.g. Raspberry Pi OS 32-bit): `lcdd-VERSION-linux-ARCH.tar.gz` with `lcdd`, `lcdd-mcp`, the unit file and a SHA-256 checksum. The workflow is [.github/workflows/release.yml](.github/workflows/release.yml); it also runs the lints, unit tests and the end-to-end test. These builds do not include `hw-tests`.
+Every version tag (`v2.0.0`, …) builds a GitHub release with static binaries (musl, no runtime dependencies) for `amd64` (x86_64), `arm64` (AArch64, e.g. Raspberry Pi OS 64-bit) and `armv7` (32-bit ARM with hard float, e.g. Raspberry Pi OS 32-bit): `lcdd-VERSION-linux-ARCH.tar.gz` with `lcdd`, `lcdd-mcp`, the unit file, the man pages (`man/`) and the bash completions (`bash-completion/`), and a SHA-256 checksum. The workflow is [.github/workflows/release.yml](.github/workflows/release.yml); it also runs the lints, unit tests and the end-to-end test. These builds do not include `hw-tests`.
 
-To publish a release, set the version in `Cargo.toml`, add its section to `CHANGELOG.md`, then:
+To publish a release, set the version in `Cargo.toml` and in the `.TH` lines of both man pages (`cargo test` checks that they match), add its section to `CHANGELOG.md`, then:
 
 ```bash
 git tag v2.0.0 && git push origin v2.0.0
@@ -81,6 +81,24 @@ git tag v2.0.0 && git push origin v2.0.0
 ```bash
 sudo install -m 0755 target/release/lcdd target/release/lcdd-mcp /usr/local/bin/
 ```
+
+Man pages, `lcdd(8)` and `lcdd-mcp(1)`:
+
+```bash
+sudo install -D -m 0644 contrib/man/lcdd.8 /usr/local/share/man/man8/lcdd.8
+```
+
+```bash
+sudo install -D -m 0644 contrib/man/lcdd-mcp.1 /usr/local/share/man/man1/lcdd-mcp.1
+```
+
+Bash completions for both commands. They need the `bash-completion` package, which loads them from this directory on first use:
+
+```bash
+sudo install -D -m 0644 -t /usr/local/share/bash-completion/completions contrib/bash-completion/lcdd contrib/bash-completion/lcdd-mcp
+```
+
+They complete the options and their fixed values (`--initial-power` modes, `--brightness` steps, the default `--listen` and `--daemon` addresses), the subcommands `bench` and `probe`, and the device: with nothing typed, the existing `/dev/serial/by-path/*`, `/dev/serial/by-id/*` and `/dev/ttyACM*` names, otherwise file names. Names with `:`, such as by-path names, complete as one word. In a release archive the files are in `man/` and `bash-completion/`.
 
 ## Usage
 
@@ -97,6 +115,8 @@ lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 | `--brightness 0..100` | `50` | brightness after start |
 | `--background RRGGBB` | `000000` | initial framebuffer color |
 | `--initial-power MODE` | `first-image` | power after start: `off`, `on`, `first-image` (off until the first `/image` or `/fill` is drawn) or `splash` (on with the built-in splash screen) |
+
+The same reference, with exit codes, is in the man pages `lcdd(8)` and `lcdd-mcp(1)` ([contrib/man/](contrib/man/), see [Install](#install)).
 
 All configuration comes from the command line. The daemon reads no configuration file and no environment variables. At runtime it opens only the serial device and the listening socket.
 
@@ -197,6 +217,14 @@ cargo fmt --check && cargo clippy --all-targets --features hw-tests
 cargo build --release && uv run tests/e2e.py target/release/lcdd
 ```
 
+Man pages and bash completions (need `mandoc` and `bash-completion`):
+
+```bash
+mandoc -T lint -W warning contrib/man/lcdd.8 contrib/man/lcdd-mcp.1 && bash tests/completion.sh
+```
+
+`tests/completion.sh` calls the completion functions with prepared command lines, without a terminal. `cargo test` checks that every option in `--help` appears in the man page and the completion of each binary, and that the man pages carry the crate version.
+
 The end-to-end test starts the daemon against a simulated display on a pseudo-terminal. The simulated display decodes the protocol and keeps its own framebuffer. The test checks pixel equality with `/framebuffer`, command order around power on/off, the error codes, the HTTP connection limits (keep-alive, timeouts, body and header sizes, connection count), the MCP bridge (`lcdd-mcp`, which must be next to `lcdd`) and reconnect after a simulated unplug.
 
 ## MCP
@@ -214,7 +242,7 @@ The separate binary `lcdd-mcp` is an MCP server that bridges MCP clients to the 
 
 There is no text tool: the client renders text into a PNG.
 
-Usage: `lcdd-mcp [--daemon ADDR:PORT]` (default `127.0.0.1:8523`; also `--help`, `--version`). The MCP client starts it as a local process.
+Usage: `lcdd-mcp [--daemon ADDR:PORT]` (default `127.0.0.1:8523`; also `--help`, `--version`; man page `lcdd-mcp(1)`). The MCP client starts it as a local process.
 
 Claude Code:
 
@@ -397,7 +425,7 @@ After changing `WantedBy=` in an already enabled unit, run `sudo systemctl daemo
 ## Dependencies
 
 - `rustix` (termios, fcntl, poll), `hyper` with `hyper-util` and `http-body-util` (HTTP/1.1 server), `tokio` (async runtime for HTTP), `image` (PNG and JPEG only), `serde`, `serde_json`
-- test only: Python with Pillow (via `uv`)
+- test only: Python with Pillow (via `uv`); `mandoc` and `bash-completion` for the man page and completion checks
 - MCP bridge: no additional crates
 
 ## License
