@@ -430,12 +430,43 @@ Each is the other with black and white swapped.
 
 Record: the brightness, the time the checkerboard was on, whether and how strongly the ghost was visible, the result of the control, and the time until it was gone (by itself, and with the script).
 
-### 8.13 What to report
+### 8.13 USB packets (DESIGN §3.3)
+
+Checks that cdc-acm sends no zero-length packets to the display. Needs root and the `usbmon` module.
+
+```bash
+sudo modprobe usbmon
+```
+
+```bash
+lsusb -d 1a86:5722
+```
+
+Note the bus number (`Bus 001` -> `1`) and start the capture on that bus, keeping only bulk OUT submissions:
+
+```bash
+sudo cat /sys/kernel/debug/usb/usbmon/1u | awk '$3 == "S" && $4 ~ /^Bo:/ {print $6}' | sort -n | uniq -c
+```
+
+In a second terminal:
+
+```bash
+curl -s -X POST http://127.0.0.1:8523/refresh
+```
+
+```bash
+curl -s -X POST http://127.0.0.1:8523/fill -d '{"x":10,"y":10,"w":100,"h":20,"color":"ff0000"}'
+```
+
+Stop the capture with Ctrl-C. Expected: URB lengths of 6 (headers and commands), 2560 and smaller payload lengths, and no URB of length `0`.
+
+### 8.14 What to report
 
 - The daemon log.
 - The JSON responses with `bytes` and `ms` from §8.2 and §8.3.
 - For the animation (§8.10): the summary lines of `--mode full` and `--mode refresh`.
 - For the test patterns (§8.9): faults per pattern, the gamma read from `05_gamma`, and the smallest readable text size from `10_text`.
 - For the sandbox (§8.11): the `systemctl status` output and any log line with `os error 1`.
+- For USB packets (§8.13): the list of URB lengths.
 - For image retention (§8.12): brightness, time with the checkerboard, visibility of the ghost in the gray fill, the control with the inverted checkerboard, and the time until the ghost was gone.
 - Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).

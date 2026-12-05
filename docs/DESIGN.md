@@ -26,7 +26,7 @@
 | Default listen address | `127.0.0.1:8523` |
 | Concurrency model | HTTP on `hyper` 1 over a small `tokio` runtime; the serial port in its own std thread (rationale in §9) |
 | Orientation | compile-time constant **portrait** (measured: same throughput as landscape, §10.2) |
-| Write mode | header in its **own `write()`**, payload in chunks of `width·8` bytes, as in Python. Combined writes are not drawn by the device (§10.3) |
+| Write mode | header in its **own `write()`**, payload in chunks of `width·8` bytes (a multiple of 64 B), as in Python. Combined writes are not drawn by the device (§10.3) |
 | Per-command overhead `C` | compile-time constant **32 B** (measured ≈ 27 B incl. header with split writes, §10.2) |
 | `wait` timeout | **5 s** (full frame takes 1.25 s) |
 | Rectangle outside the display | `400` |
@@ -81,6 +81,9 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 1. **No acknowledgements.** The device answers only HELLO. Nothing confirms that a bitmap was drawn.
 2. **Commands must not interleave with bitmap payload.** The Python code prevents that with a mutex around its queue. In lcdd a single thread owns the port, so interleaving cannot happen by construction.
 3. **Write pattern.** The Python code writes the header on its own and the payload in chunks of `display_width·8` bytes. Over USB the byte stream is the same as with one combined write, and `lcdd bench` measures equal timings for large transfers (combined is about twice as fast for tiny ones, §10.2). The device nevertheless does not draw combined writes: a filmed benchmark run shows no change during all combined cases (§10.3). lcdd therefore writes the header on its own and the payload in chunks, like Python.
+   A likely explanation comes from upstream PR [mathoudebine/turing-smart-screen-python#1138](https://github.com/mathoudebine/turing-smart-screen-python/pull/1138) (issue #7, macOS): the firmware processes data **per 64-byte USB packet**. A short packet in the middle of the pixel data is drawn padded with stale bytes, and a zero-length packet is drawn as a duplicate packet; either puts the pixel stream out of step. A combined write puts the header and the first 58 payload bytes into one packet. Not verified on our device; probe step 5 of §10.3 does not fit it.
+   On Linux, cdc-acm sends every `write()` as whole 64-byte packets plus at most one short packet at its end, and sends no zero-length packet unless the device has the `SEND_ZERO_PACKET` quirk. With the header in its own `write()` and payload chunks that are a multiple of 64 bytes (`BITMAP_CHUNK` = 2560 B, checked at compile time against `USB_PACKET`), the only short packet of a bitmap is its last one, past which nothing is drawn. This matches §10.4, where rectangles whose payload is not a multiple of 64 bytes (100×20, 1×1) were drawn correctly. The PR also reports that a pixel counter out of step swallows further commands, RESET included, as pixel data.
+   To check the absence of zero-length packets: with `usbmon`, the bulk OUT URBs of a flush are 6 B (headers) and up to 2560 B (payload), none of length 0 (HW-TESTING §8.13).
 4. **Python drops the alpha channel** without compositing. lcdd composites onto the current framebuffer, so transparent PNGs draw correctly.
 5. **Brightness:** Python computes `int(255 - level/100*255)` in floating point. That gives 203 for level 20, where the exact value is 204. lcdd uses exact integer arithmetic.
 6. **Orientation and throughput:** the amount of data is the same in every orientation (`w·h·2` bytes plus 6 bytes of header). Measured: 246.9 kB/s in portrait and 246.0 kB/s in landscape, no difference (§10.2).

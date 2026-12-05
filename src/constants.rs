@@ -21,7 +21,17 @@ pub const CMD_OVERHEAD_BYTES: usize = 32;
 /// Bitmap payload is written in pieces of this size, after the header in its own write(),
 /// as the Python implementation does. The device does not draw a header + payload written
 /// in one write() (video of `lcdd bench`, docs/DESIGN.md §10.3).
+///
+/// Must be a multiple of `USB_PACKET`: cdc-acm turns every write() into whole packets
+/// plus at most one short packet at its end, and the firmware is reported to process
+/// pixel data per packet (docs/DESIGN.md §3.3).
 pub const BITMAP_CHUNK: usize = DISPLAY.0 as usize * 8;
+
+/// Size of a full-speed USB bulk packet, the unit in which the firmware is reported to
+/// process pixel data.
+pub const USB_PACKET: usize = 64;
+
+const _: () = assert!(BITMAP_CHUNK.is_multiple_of(USB_PACKET), "BITMAP_CHUNK must be whole USB packets");
 
 /// More rectangles than this in one flush are replaced by coarser ones.
 pub const MAX_RECTS: usize = 64;
