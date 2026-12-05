@@ -6,7 +6,8 @@
 
 The fake display decodes the rev. A protocol, keeps its own framebuffer and records
 commands. The test compares that framebuffer with GET /framebuffer, checks command
-order (screen off/on around drawing), the HTTP error codes, the MCP bridge lcdd-mcp
+order (screen off/on around drawing), the HTTP error codes, the HTTP connection limits
+(keep-alive, timeouts, body and header sizes, connection count), the MCP bridge lcdd-mcp
 (expected next to lcdd) and reconnect after a simulated unplug.
 
 usage: uv run tests/e2e.py target/release/lcdd
@@ -19,6 +20,7 @@ import json
 import os
 import pty
 import select
+import socket
 import struct
 import subprocess
 import sys
@@ -30,6 +32,13 @@ from PIL import Image
 
 W, H = 320, 480
 PORT = 18523
+
+# limits of the daemon (src/constants.rs)
+MAX_IMAGE_BODY = 2 * 1024 * 1024
+MAX_JSON_BODY = 4 * 1024
+MAX_HEADER_BYTES = 16 * 1024
+HEADER_READ_TIMEOUT = 10
+MAX_CONNECTIONS = 32
 
 
 class FakeDisplay:
@@ -150,6 +159,29 @@ def request(method, path, body=None, headers=None):
     return r.status, (json.loads(data) if ctype == "application/json" and data else data)
 
 
+def raw_exchange(data, timeout=5):
+    """Sends raw bytes on a new connection; returns what arrives until the server closes it."""
+    with socket.create_connection(("127.0.0.1", PORT), timeout=timeout) as s:
+        try:
+            s.sendall(data)
+        except OSError:
+            # the server may answer and close before the whole request was sent
+            pass
+        out = b""
+        try:
+            while chunk := s.recv(65536):
+                out += chunk
+        except OSError:
+            pass
+        return out
+
+
+def status_line(response):
+    """Status code of a raw HTTP response, or None."""
+    parts = response.split(b"\r\n", 1)[0].split()
+    return int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else None
+
+
 def post_json(path, obj):
     return request("POST", path, json.dumps(obj), {"Content-Type": "application/json"})
 
@@ -223,6 +255,7 @@ def main():
                 print("".join(log), end="")
         check("fake display saw no unknown commands", not fake.errors, fake.errors)
         splash_test(binary, os.path.join(tmp, "lcd2"))
+        cli_test(binary)
     print(f"{check.failed} failure(s)")
     return 1 if check.failed else 0
 
@@ -292,6 +325,12 @@ def mcp_tests(fake, mcp_binary):
         check("mcp stdio: logs only on stderr", "forwarding" in err, err)
 
 
+def cli_test(binary):
+    """Options that do not exist end the program with exit code 2."""
+    r = subprocess.run([binary, "--max-body", "4096", "/dev/null"], capture_output=True, text=True, timeout=5)
+    check("cli: unknown option -> exit code 2", r.returncode == 2 and "unknown option" in r.stderr, r.stderr)
+
+
 def splash_test(binary, link):
     """--initial-power splash: the splash is drawn while off, then the screen turns on."""
     fake = FakeDisplay(link)
@@ -310,6 +349,77 @@ def splash_test(binary, link):
         finally:
             proc.terminate()
             proc.wait(timeout=5)
+
+
+def http_limit_tests():
+    head = b"Host: 127.0.0.1\r\nContent-Type: image/png\r\n"
+
+    # bodies are refused by their announced length, before anything is buffered
+    r = raw_exchange(b"POST /image?x=0&y=0&w=1&h=1 HTTP/1.1\r\n" + head
+                     + f"Content-Length: {MAX_IMAGE_BODY + 1}\r\n\r\n".encode() + b"\0" * 4096)
+    check("image body too large -> 413", status_line(r) == 413, r[:80])
+    r = raw_exchange(b"POST /image?x=0&y=0&w=1&h=1 HTTP/1.1\r\n" + head + b"Content-Length: 1000000000000000\r\n\r\nabc")
+    check("huge Content-Length -> 413", status_line(r) == 413, r[:80])
+    check("daemon alive after huge Content-Length", request("GET", "/status")[0] == 200)
+
+    # request heads
+    r = raw_exchange(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: " + b"a" * MAX_HEADER_BYTES + b"\r\n\r\n")
+    check("request head too large -> 431", status_line(r) == 431, r[:80])
+
+    # keep-alive: several requests on one connection, also pipelined
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+    try:
+        statuses, socks = [], set()
+        for _ in range(3):
+            c.request("GET", "/status")
+            r = c.getresponse()
+            r.read()
+            statuses.append(r.status)
+            socks.add(id(c.sock))
+        check("keep-alive: three requests on one connection", statuses == [200] * 3 and len(socks) == 1,
+              (statuses, len(socks)))
+    finally:
+        c.close()
+    r = raw_exchange(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                     b"GET /nope HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    check("pipelining: answers in order", r.count(b"HTTP/1.1 ") == 2
+          and r.index(b"200 OK") < r.index(b"404 Not Found"), r[:120])
+
+    # connection limit: idle connections beyond the limit are closed at once
+    idle = [socket.create_connection(("127.0.0.1", PORT), timeout=3) for _ in range(MAX_CONNECTIONS)]
+    try:
+        time.sleep(0.3)
+        extra = socket.create_connection(("127.0.0.1", PORT), timeout=3)
+        try:
+            extra.sendall(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            got = extra.recv(100)
+        except OSError:
+            got = b""
+        finally:
+            extra.close()
+        check(f"connection {MAX_CONNECTIONS + 1} is closed without an answer", got == b"", got)
+    finally:
+        for s in idle:
+            s.close()
+    wait_until(lambda: request("GET", "/status")[0] == 200, "connections accepted again")
+    check("connections accepted again after the others closed", True)
+
+    # header timeout: closes a connection with an incomplete head and an idle keep-alive connection
+    partial = socket.create_connection(("127.0.0.1", PORT), timeout=HEADER_READ_TIMEOUT + 5)
+    partial.sendall(b"GET /status HTTP/1.1\r\n")
+    kept = socket.create_connection(("127.0.0.1", PORT), timeout=HEADER_READ_TIMEOUT + 5)
+    kept.sendall(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    t0 = time.monotonic()
+    try:
+        first = kept.recv(65536)
+        check("idle test: first answer", status_line(first) == 200, first[:40])
+        closed = [s.recv(100) == b"" for s in (partial, kept)]
+        took = time.monotonic() - t0
+        check("incomplete head and idle connection closed after the header timeout", all(closed)
+              and HEADER_READ_TIMEOUT - 1 <= took <= HEADER_READ_TIMEOUT + 3, (closed, round(took, 1)))
+    finally:
+        partial.close()
+        kept.close()
 
 
 def run_tests(fake, mcp_binary):
@@ -397,12 +507,16 @@ def run_tests(fake, mcp_binary):
         ("brightness > 100", post_json("/brightness", {"level": 101})[0], 400),
         ("origin header", request("GET", "/status", headers={"Origin": "http://evil.example"})[0], 403),
         ("foreign host", request("GET", "/status", headers={"Host": "evil.example:8523"})[0], 403),
-        ("body too large", request("POST", "/image?x=0&y=0&w=2&h=2", b"\0" * (5 * 1024 * 1024), pngh)[0], 413),
+        ("json body too large", request("POST", "/fill", b" " * (MAX_JSON_BODY + 1),
+                                        {"Content-Type": "application/json"})[0], 413),
+        ("unknown query parameter on GET", request("GET", "/status?t=1")[0], 400),
         ("unknown path", request("GET", "/nope")[0], 404),
         ("wrong method", request("GET", "/power")[0], 405),
     ]
     for name, got, want in cases:
         check(f"error: {name} -> {want}", got == want, got)
+
+    http_limit_tests()
 
     # refresh: full frame resent
     s, r = request("POST", "/refresh")

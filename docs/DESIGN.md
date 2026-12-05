@@ -24,7 +24,7 @@
 | Serial device | given as a positional CLI argument, never autodetected |
 | Configuration | command line only |
 | Default listen address | `127.0.0.1:8523` |
-| Concurrency model | std threads, `tiny_http`; no tokio (rationale in §9) |
+| Concurrency model | HTTP on `hyper` 1 over a small `tokio` runtime; the serial port in its own std thread (rationale in §9) |
 | Orientation | compile-time constant **portrait** (measured: same throughput as landscape, §10.2) |
 | Write mode | header in its **own `write()`**, payload in chunks of `width·8` bytes, as in Python. Combined writes are not drawn by the device (§10.3) |
 | Per-command overhead `C` | compile-time constant **32 B** (measured ≈ 27 B incl. header with split writes, §10.2) |
@@ -103,7 +103,9 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 1. Wait on a `Condvar` until there is work: a new `write_gen`, a refresh, an invalid panel FB (after a (re)connect), or a power or brightness state that differs from what was last sent. While idle, check the port for hang-up once per second.
 2. Under the lock: note `write_gen`, the power state and the brightness, diff the desired FB against the panel FB, copy the pixels of the resulting rectangles (§5), unlock. The diff covers the whole screen (153 600 `u16` comparisons), so no dirty-region bookkeeping is needed. If the panel FB is invalid, every pixel counts as changed.
 3. Without the lock, send the flush in the order of §4.4: `SCREEN_OFF` if needed, the rectangles, `tcdrain()`, `SCREEN_ON` and brightness if needed, `tcdrain()`. Bitmaps are sent whatever the power state; the panel keeps pixels sent while it is off. HTTP handlers are never blocked for the duration of a serial transfer.
-4. Update the panel FB, set `flushed_gen` to the noted `write_gen`, update the statistics and wake the HTTP handlers waiting for it. A write error instead marks the port as disconnected (§4.3).
+4. Update the panel FB, set `flushed_gen` to the noted `write_gen`, update the statistics and publish the flush in the flush log: a `tokio::sync::watch` channel holding the latest flushed generation and the reports of the last 16 flushes, each with the range of generations it carried. HTTP handlers waiting for a generation wake up and take the report of the flush that carried their change (§6.1). A write error instead marks the port as disconnected (§4.3).
+
+The worker sleeps on a `Condvar` because it is a std thread; the HTTP side never blocks on it. It only takes the `Mutex` for short updates of the desired FB and notifies the `Condvar`.
 
 The REST handlers do not touch the framebuffers directly. They call a small service layer (`Service` in `src/service.rs`).
 
@@ -221,9 +223,12 @@ Status:
 | `400` | malformed parameters or JSON; rectangle empty or outside the display |
 | `403` | `Origin` header present, or `Host` not local |
 | `404` / `405` | unknown path or method (`405` carries `Allow`) |
-| `413` | body larger than `--max-body` |
+| `408` | request body not complete within 30 s |
+| `413` | body larger than 2 MiB (`/image`) or 4 KiB (JSON) |
 | `415` | wrong `Content-Type`, or body is neither PNG nor JPEG |
 | `422` | image cannot be decoded, or its size is not `w`×`h` |
+| `431` | request line and headers larger than 16 KiB (no body, connection closed) |
+| `500` | internal error (a panic in the request handler); the daemon keeps serving |
 | `503` | `wait=1` timed out (device disconnected or too slow); the content stays in the desired FB |
 
 ### 6.1 `wait` semantics
@@ -237,16 +242,49 @@ Status:
 
 `tcdrain()` returns once the cdc-acm driver has completed its write transfers, which means the device accepted the data over USB. Whether the pixels are actually on the panel cannot be known, because the protocol has no acknowledgement. The timeout is 5 s. A full frame takes 1.25 s, so the timeout leaves 4× margin.
 
+### 6.2 Connections
+
+The server speaks HTTP/1.1 only (`hyper::server::conn::http1`). Client-facing description: [API.md §2.1](API.md#21-connections).
+
+| Parameter | Value | Constant |
+|---|---|---|
+| keep-alive | on; a connection serves any number of requests | – |
+| idle timeout | 10 s after the last response | `HEADER_READ_TIMEOUT` |
+| request head timeout | 10 s from the start of the head (from accept for the first request) | `HEADER_READ_TIMEOUT` |
+| request head size | 16 KiB, then `431` and close | `MAX_HEADER_BYTES` |
+| body timeout | 30 s for the whole body, then `408` | `BODY_READ_TIMEOUT` |
+| open connections | 32; a further connection is accepted and closed at once | `MAX_CONNECTIONS` |
+| pipelining | requests are read and answered in order, one at a time | – |
+| `TCP_NODELAY` | on | – |
+
+- hyper applies the head timeout also while waiting for the next request on a kept-alive connection, so one value covers both. On expiry the connection is closed without a response, which is the usual behavior for an idle connection.
+- `Connection: close` from the client, HTTP/1.0 without `Connection: keep-alive`, and responses sent before the body was read (`413`, and errors raised before reading) end the connection after the response. hyper reads a small unread body and keeps the connection; a larger one is not read and the connection is closed.
+- When all 32 slots are taken, a new connection is closed without a response, and the daemon logs this once until a slot is free again. Each connection is a tokio task; a slow or idle client holds a slot but no thread.
+- Each request runs in its own task. A panic in the handler ends that task only; the client gets `500` and the connection stays usable.
+
+### 6.3 Body limits
+
+| Body | Limit | Constant | Reason |
+|---|---|---|---|
+| `/image` | 2 MiB | `MAX_IMAGE_BODY` | the largest valid image (320×480) as uncompressed 16-bit RGBA PNG is 1 229 443 B; 8-bit RGBA ≈ 615 kB; JPEG at quality 100 ≈ 631 kB |
+| JSON (`/power`, `/brightness`, `/fill`) | 4 KiB | `MAX_JSON_BODY` | the largest valid body is under 100 B |
+
+- The body is wrapped in `http_body_util::Limited`. If the announced `Content-Length` already exceeds the limit, the request is answered with `413` before anything is read or allocated; a chunked body is counted while it arrives and gets `413` as soon as it exceeds the limit.
+- The checks run in this order: `Origin`/`Host`, path and method, query, `Content-Type`, body. A request with a bad query or content type is refused without reading the body.
+- Decoding and PNG encoding run on tokio's blocking pool (`spawn_blocking`, at most 4 threads), so the two runtime workers stay free for I/O.
+
 ## 7. Command line
 
 ```
 lcdd [--listen ADDR:PORT] [--brightness 0..100] [--background RRGGBB]
-     [--initial-power off|on|first-image|splash] [--max-body BYTES] <DEVICE>
+     [--initial-power off|on|first-image|splash] <DEVICE>
 lcdd bench [--brightness 0..100] <DEVICE>
 lcdd probe [--brightness 0..100] <DEVICE>
 ```
 
-`bench` and `probe` are compiled only with the cargo feature `hw-tools` (`cargo build --release --features hw-tools`). The parser accepts the subcommands in every build; without the feature, `lcdd` reports how to rebuild and exits with code 2. Leaving them out makes the default `lcdd` 34 kB smaller (966 712 B instead of 1 001 144 B) and keeps code that writes test patterns to the device out of production builds.
+`bench` and `probe` are compiled only with the cargo feature `hw-tests` (`cargo build --release --features hw-tests`). The parser accepts the subcommands in every build; without the feature, `lcdd` reports how to rebuild and exits with code 2. Leaving them out makes the default `lcdd` 34 kB smaller (1 175 464 B instead of 1 209 608 B) and keeps code that writes test patterns to the device out of production builds.
+
+Request limits are compile-time constants in `src/constants.rs` (§6.3), not options: they follow from the display size, not from the deployment.
 
 The parser uses std only. Unknown options, duplicated options, missing or out-of-range values and a missing `<DEVICE>` all end the program with exit code 2.
 
@@ -254,7 +292,8 @@ The parser uses std only. Unknown options, duplicated options, missing or out-of
 
 - The daemon listens on loopback by default. The unit in `contrib/` listens on `0.0.0.0` and the API has no authentication, so the `IPAddressAllow=` lines decide who can use it.
 - The serial device is opened with `O_NOCTTY` and `TIOCEXCL`, so a second process cannot open it.
-- Limits: request body (`--max-body`), image dimensions and decoder allocations (`image::Limits`: at most 320×480 and 16 MiB), and coordinate checks with overflow-free arithmetic.
+- Limits: request bodies (2 MiB for images, 4 KiB for JSON, refused by the announced length before anything is read), request head (16 KiB), timeouts for the head (10 s) and the body (30 s), at most 32 open connections (§6.2, §6.3), image dimensions and decoder allocations (`image::Limits`: at most 320×480 and 16 MiB), and coordinate checks with overflow-free arithmetic.
+- Bounded resources: 4 threads at rest (main, serial worker, 2 runtime workers), at most 4 more while images are decoded or PNGs encoded. The unit sets `TasksMax=16`.
 - Browser protection: `Origin` and `Host` checks, plus required content types (§6).
 - No `unsafe` in lcdd. termios goes through the safe `rustix` API.
 - No file access at runtime. That allows the strict systemd sandbox shown in the README:
@@ -265,16 +304,21 @@ The parser uses std only. Unknown options, duplicated options, missing or out-of
   - `MemoryDenyWriteExecute=yes`.
 - The process command line is readable by every local user (`/proc/<pid>/cmdline`, unless `/proc` is mounted with `hidepid`). The current options contain no secrets.
 
-## 9. Dependencies and why no tokio
+## 9. Dependencies: tokio for the network, the serial line in its own thread
 
 | Crate | Purpose |
 |---|---|
 | `rustix` (`termios`, `fs`, `event`) | raw tty setup, `tcdrain`, `TIOCEXCL`, `poll` for hang-up detection |
-| `tiny_http` | HTTP/1.1 server, thread based |
+| `hyper` 1 (`http1`, `server`), `hyper-util` (`tokio`), `http-body-util` | HTTP/1.1 server: keep-alive, head size limit and timeouts, body limit |
+| `tokio` (`rt-multi-thread`, `net`, `sync`, `time`) | runtime with 2 worker threads, TCP accept, connection semaphore, `watch` channel for the flush log, timeouts |
 | `image`, features `png` and `jpeg` only | decoding |
 | `serde`, `serde_json` | JSON bodies |
 
-The daemon serves one serial port and a few clients. The bottleneck is the serial transfer. Both serial writes and image decoding block, so an async runtime would hand them to `spawn_blocking` anyway, while pulling in dozens of crates (tokio, hyper, http, tower, mio, …). Std threads with `Mutex` and `Condvar` cover the same design with far fewer dependencies.
+`Cargo.lock` lists 55 packages, `lcdd` included.
+
+**Network side.** The daemon is reachable from the LAN (unit in `contrib/`), so the HTTP layer has to bound what a client can hold: the size of the request head, the time to send it, the time to send the body, the memory a body may allocate, and the number of connections. A thread-per-connection server ties one thread to every open or idle connection, so the thread count follows the clients. A thread-based server without these limits was rejected: `tiny_http` 0.12 reads request heads without a size limit and without a timeout, starts a thread per connection, and allocates a buffer of the full announced `Content-Length` before reading. Each of these lets a single client exhaust memory or threads. With hyper on tokio every limit is a server setting (§6.2, §6.3), an idle connection is a task without a thread, and the daemon runs with a fixed number of threads (§8).
+
+**Serial side.** The serial worker stays a std thread with blocking `write()` and `tcdrain()` on a descriptor it owns alone. The port has a single user, and the device does not answer during normal operation, so there is nothing to multiplex. An async tty (`tokio-serial` / `mio-serial`) would not remove blocking: `tcdrain()` has no asynchronous form, so it would have to run in `spawn_blocking` or block a runtime worker. `tokio-serial` calls it in `poll_flush` on the runtime thread and drops its error. The worker would also need the same reconnect and hang-up logic as now. The two sides meet only in the `Mutex`-protected state (with a `Condvar` towards the worker) and in the `watch` channel of the flush log (towards the handlers, §4.2).
 
 ### 9.1 Release profile
 
@@ -299,10 +343,10 @@ Measured with Rust 1.97 on x86_64 (decode = median time of `POST /image?wait=0` 
 | + `panic = "abort"` | 1 007 656 B | 450 792 B | 2.00 ms |
 | `opt-level = "z"` instead of `"s"`, with `panic = "abort"` | 1 032 280 B | 445 952 B | 2.30 ms |
 
-- The table was measured with bench and probe built in and with the MCP endpoint still in the daemon. Current default build: `lcdd` 966 712 B (1 001 144 B with `--features hw-tools`), `lcdd-mcp` 480 120 B.
+- The table was measured on an earlier code base (thread-based HTTP server, bench and probe built in); it compares the profiles, not the current sizes. Current default build: `lcdd` 1 175 464 B (1 209 608 B with `--features hw-tests`), `lcdd-mcp` 479 832 B.
 - The slower decode is negligible next to the serial transfer (1.25 s for a full frame).
 - `opt-level = "z"` makes `lcdd` larger and slower than `"s"`.
-- `panic = "abort"` is not used: a panic would end the whole process, and the display content would be lost on the restart by systemd. With unwinding, a panic in an HTTP handler fails only that request (`500`); the thread keeps serving. A panic in the serial worker ends the process with exit code 1, because without the worker no request could complete; systemd then restarts the daemon.
+- `panic = "abort"` is not used: a panic would end the whole process, and the display content would be lost on the restart by systemd. With unwinding, a panic in an HTTP handler ends only its tokio task: that request fails with `500` and the runtime keeps serving (§6.2). A panic in the serial worker ends the process with exit code 1, because without the worker no request could complete; systemd then restarts the daemon.
 
 ## 10. Measurement: `lcdd bench`
 
@@ -467,6 +511,22 @@ Fix: orientation before `SCREEN_OFF` in INIT; brightness only while the screen i
 
 The end-to-end test checks these sequences. Verified on the hardware (HW-TESTING §8.8, 2026-12-05): the backlight stays dark after start, after `POST /power off` and after a brightness change while off.
 
+### 10.6 Service in the systemd sandbox (2026-12-05)
+
+The unit of `contrib/` installed unchanged, including `SystemCallFilter=@system-service`, `SystemCallFilter=~@privileged @resources`, `SystemCallErrorNumber=EPERM`, `TasksMax=16` and `MemoryMax=128M`. Each code path was run once (HW-TESTING §8.11):
+
+| Check | Result |
+|---|---|
+| start | `active (running)`, 4 tasks (main, serial worker, 2 runtime workers), 2 MiB memory, peak 2.7 MiB |
+| `GET /framebuffer` (PNG encoding on the blocking pool) | `200`, 11 932 B; tasks 4 → 5, back to 4 after about 10 s |
+| `POST /image` 320×480 with the same PNG (body read, decoding, `wait=1`) | `200`, `rects: 0, bytes: 0` (no difference to the panel) |
+| `GET /status` on the same connection | `200`, no new connection (keep-alive) |
+| status after start | `flushes: 2, commands: 3, bytes: 307 218`: full frame (6 + 307 200 B), `SCREEN_ON` and brightness (6 B each); the empty flush of the previous row is counted |
+| idle connection | closed after 10.0 s without a response |
+| unplug / replug | hang-up detected by `poll()`; the by-path link disappeared (`os error 2`, logged once) and returned under the same name; reconnected 4 s after the hang-up |
+
+No `os error 1` (`EPERM`) in the log, so no call on these paths is blocked by the filter. Not run in the sandbox: `413`, `431` and the connection limit. They use the same system calls (`accept4`, `read`, `write`, `close`, `epoll_wait`) as the paths above.
+
 ## 11. MCP bridge (`lcdd-mcp`)
 
 ![mcp](mcp.svg)
@@ -581,7 +641,7 @@ An in-house client spawns `lcdd-mcp`, writes one JSON object per line and reads 
 ← {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"flushed\":true,\"flush\":{...}}"}]}}
 ```
 
-The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the daemon's `--max-body` (default 4 MiB) applies to the decoded image, not to the base64 text.
+The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the daemon's 2 MiB image limit applies to the decoded file, not to the base64 text. A 2 MiB image is about 2.7 MiB as base64, well within the bridge's 8 MiB line limit (`MAX_LINE`).
 
 ## 12. Source layout
 
@@ -596,14 +656,14 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/serial.rs` | tty open/configure, write, drain, read with timeout, hang-up check | done |
 | `src/fb.rs` | framebuffer, alpha compositing | done, tests |
 | `src/diff.rs` | diff → rectangles | done, tests (incl. randomized coverage test) |
-| `src/worker.rs` | shared state, serial worker, power sequencing, reconnect | done |
-| `src/service.rs` | service layer (`Service`), types shared with the MCP bridge, color and image-format parsing | done, tests |
-| `src/http.rs` | REST routes, validation, Origin/Host checks | done, tests |
+| `src/worker.rs` | shared state, flush log, serial worker, power sequencing, reconnect | done, tests (flush log) |
+| `src/service.rs` | async service layer (`Service`), waiting for flushes, decoding and encoding off the runtime threads, types shared with the MCP bridge, color and image-format parsing | done, tests |
+| `src/http.rs` | tokio runtime, accept loop and connection limit, hyper server settings, REST routes, body limits, validation, Origin/Host checks | done, tests |
 | `src/mcp.rs` | MCP dispatcher, trait `Lcd`, tool definitions (used by `lcdd-mcp`) | done, tests (mock `Lcd`) |
 | `src/client.rs` | `HttpLcd`: `Lcd` over the REST API, minimal HTTP/1.1 client | done, tests |
 | `src/base64.rs` | base64 encode/decode for MCP image data | done, tests (RFC 4648 vectors) |
-| `src/bench.rs` | benchmark (feature `hw-tools`) | done |
-| `src/probe.rs` | interactive hardware checks (feature `hw-tools`) | done |
+| `src/bench.rs` | benchmark (feature `hw-tests`) | done |
+| `src/probe.rs` | interactive hardware checks (feature `hw-tests`) | done |
 | `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp` | done |
 | `assets/splash.svg`, `assets/splash.png` | splash screen source and the embedded PNG | done |
 | `tools/anim.py` | animation over the HTTP API, shows the bytes sent per frame | done, tested against the simulated display |

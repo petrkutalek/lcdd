@@ -24,9 +24,9 @@
   <text x="32" y="148" class="s">GET /status, /framebuffer</text>
 
   <rect class="box" x="220" y="50" width="230" height="140" rx="6"/>
-  <text x="335" y="72" text-anchor="middle" class="t">HTTP threads (tiny_http)</text>
-  <text x="232" y="94" class="s">1. limits: body size, bounds (400)</text>
-  <text x="232" y="112" class="s">2. decode PNG / JPEG</text>
+  <text x="335" y="72" text-anchor="middle" class="t">HTTP tasks (hyper on tokio)</text>
+  <text x="232" y="94" class="s">1. limits: size, time, bounds (400)</text>
+  <text x="232" y="112" class="s">2. decode PNG / JPEG (blocking pool)</text>
   <text x="232" y="130" class="s">3. image size == w×h, else 422</text>
   <text x="232" y="148" class="s">4. alpha-compose over desired FB</text>
   <text x="232" y="166" class="s">5. RGB888 → RGB565</text>
@@ -53,7 +53,7 @@
   <text x="304" y="374" class="s">c) row spans → bands → column-gap split → merge (cost model)</text>
   <text x="304" y="396" class="s">d) under lock: copy rect pixels, record flushed_gen, unlock</text>
   <text x="304" y="418" class="s">e) DISPLAY_BITMAP + payload per rect, tcdrain()</text>
-  <text x="304" y="440" class="s">f) panel FB ← sent pixels; wake waiting HTTP threads</text>
+  <text x="304" y="440" class="s">f) panel FB ← sent pixels; publish flush log (watch)</text>
   <path class="ln dash" d="M590,140 L590,258"/>
   <path class="ln dash" d="M640,216 L640,258"/>
 
@@ -75,6 +75,7 @@
   <path class="ln" d="M385,450 L385,488"/>
   <path class="ln" d="M480,520 L518,520"/>
   <path class="ln dash" d="M250,190 L250,520 L288,520"/>
-  <text x="40" y="470" class="s">HTTP waits for flushed_gen ≥ its gen</text>
+  <text x="40" y="454" class="s">HTTP task awaits the flush log</text>
+  <text x="40" y="470" class="s">until flushed_gen ≥ its gen</text>
   <text x="40" y="486" class="s">(wait=1; timeout → 503, flushed:false)</text>
 </svg>

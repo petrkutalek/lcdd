@@ -2,7 +2,7 @@
 //! and the MCP bridge `lcdd-mcp`. Both binaries are built from this library.
 
 pub mod base64;
-#[cfg(feature = "hw-tools")]
+#[cfg(feature = "hw-tests")]
 pub mod bench;
 pub mod cli;
 pub mod client;
@@ -11,7 +11,7 @@ pub mod diff;
 pub mod fb;
 pub mod http;
 pub mod mcp;
-#[cfg(feature = "hw-tools")]
+#[cfg(feature = "hw-tests")]
 pub mod probe;
 pub mod proto;
 pub mod serial;

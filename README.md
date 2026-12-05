@@ -29,7 +29,7 @@ Small 3.5" USB displays of this kind are sold in large numbers online, for examp
 
 - `lsusb` shows `1a86:5722`,
 - the device appears as `/dev/ttyACM*`,
-- `lcdd probe` (build with `--features hw-tools`) reports the HELLO reply `01 01 01 01 01 01` (`USBMONITOR_3_5`).
+- `lcdd probe` (build with `--features hw-tests`) reports the HELLO reply `01 01 01 01 01 01` (`USBMONITOR_3_5`).
 
 Tested on four modules of this type (320×480, portrait); all behaved the same.
 
@@ -37,7 +37,7 @@ The technical analysis, protocol description and diagrams are in [docs/DESIGN.md
 
 ## Status
 
-Version 1.0.0, see [CHANGELOG.md](CHANGELOG.md). `lcdd --version` and `lcdd-mcp --version` print it.
+Version 2.0.0, see [CHANGELOG.md](CHANGELOG.md). `lcdd --version` and `lcdd-mcp --version` print it.
 
 | Part | State |
 |---|---|
@@ -54,26 +54,26 @@ Version 1.0.0, see [CHANGELOG.md](CHANGELOG.md). `lcdd --version` and `lcdd-mcp 
 cargo build --release
 ```
 
-The hardware tools `lcdd bench` and `lcdd probe` are left out of the default build. Build them with the cargo feature `hw-tools`:
+The hardware tools `lcdd bench` and `lcdd probe` are left out of the default build. Build them with the cargo feature `hw-tests`:
 
 ```bash
-cargo build --release --features hw-tools
+cargo build --release --features hw-tests
 ```
 
 ```bash
 cargo test
 ```
 
-The binaries are `target/release/lcdd` (daemon; with `hw-tools` also bench and probe) and `target/release/lcdd-mcp` (MCP bridge). Their only runtime dependency is the C library. The release profile is tuned for size (about 0.96 MB and 0.48 MB, [docs/DESIGN.md §9.1](docs/DESIGN.md#91-release-profile)).
+The binaries are `target/release/lcdd` (daemon; with `hw-tests` also bench and probe) and `target/release/lcdd-mcp` (MCP bridge). Their only runtime dependency is the C library. The release profile is tuned for size (about 1.2 MB and 0.48 MB, [docs/DESIGN.md §9.1](docs/DESIGN.md#91-release-profile)).
 
 ### Prebuilt binaries
 
-Every version tag (`v1.0.0`, …) builds a GitHub release with static binaries (musl, no runtime dependencies) for `amd64` (x86_64), `arm64` (AArch64, e.g. Raspberry Pi OS 64-bit) and `armv7` (32-bit ARM with hard float, e.g. Raspberry Pi OS 32-bit): `lcdd-VERSION-linux-ARCH.tar.gz` with `lcdd`, `lcdd-mcp`, the unit file and a SHA-256 checksum. The workflow is [.github/workflows/release.yml](.github/workflows/release.yml); it also runs the lints, unit tests and the end-to-end test. These builds do not include `hw-tools`.
+Every version tag (`v2.0.0`, …) builds a GitHub release with static binaries (musl, no runtime dependencies) for `amd64` (x86_64), `arm64` (AArch64, e.g. Raspberry Pi OS 64-bit) and `armv7` (32-bit ARM with hard float, e.g. Raspberry Pi OS 32-bit): `lcdd-VERSION-linux-ARCH.tar.gz` with `lcdd`, `lcdd-mcp`, the unit file and a SHA-256 checksum. The workflow is [.github/workflows/release.yml](.github/workflows/release.yml); it also runs the lints, unit tests and the end-to-end test. These builds do not include `hw-tests`.
 
 To publish a release, set the version in `Cargo.toml`, add its section to `CHANGELOG.md`, then:
 
 ```bash
-git tag v1.0.0 && git push origin v1.0.0
+git tag v2.0.0 && git push origin v2.0.0
 ```
 
 ### Install
@@ -86,24 +86,23 @@ sudo install -m 0755 target/release/lcdd target/release/lcdd-mcp /usr/local/bin/
 
 ```
 lcdd [OPTIONS] <DEVICE>
-lcdd bench [--brightness 0..100] <DEVICE>     (feature hw-tools)
-lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tools)
+lcdd bench [--brightness 0..100] <DEVICE>     (feature hw-tests)
+lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 ```
 
 | Option | Default | Meaning |
 |---|---|---|
-| `<DEVICE>` | required | serial device, e.g. `/dev/ttyACM0` or `/dev/serial/by-id/...` |
+| `<DEVICE>` | required | serial device, e.g. `/dev/ttyACM0`, `/dev/serial/by-path/...` or `/dev/serial/by-id/...` (see [Device path](#device-path)) |
 | `--listen ADDR:PORT` | `127.0.0.1:8523` | HTTP listen address |
 | `--brightness 0..100` | `50` | brightness after start |
 | `--background RRGGBB` | `000000` | initial framebuffer color |
 | `--initial-power MODE` | `first-image` | power after start: `off`, `on`, `first-image` (off until the first `/image` or `/fill` is drawn) or `splash` (on with the built-in splash screen) |
-| `--max-body BYTES` | `4194304` | max HTTP request body |
 
 All configuration comes from the command line. The daemon reads no configuration file and no environment variables. At runtime it opens only the serial device and the listening socket.
 
 ### Benchmark
 
-Needs a build with `--features hw-tools`.
+Needs a build with `--features hw-tests`.
 
 ```bash
 ./target/release/lcdd bench /dev/ttyACM0
@@ -122,7 +121,7 @@ Panel test patterns (geometry, RGB565 bit order, ramps, gamma, black and white l
 
 ### Hardware probe
 
-Needs a build with `--features hw-tools`.
+Needs a build with `--features hw-tests`.
 
 ```bash
 ./target/release/lcdd probe /dev/ttyACM0
@@ -160,6 +159,8 @@ Rules:
 - The rectangle must fit on the display (400). The image must be exactly `w`×`h` pixels (422). Images are never scaled.
 - Bodies need the matching `Content-Type`: `application/json`, `image/png` or `image/jpeg`.
 - Requests with an `Origin` header, or with a `Host` that is not an IP literal or `localhost`, are refused (403). This protects against web pages and DNS rebinding.
+- Bodies are limited to 2 MiB for images and 4 KiB for JSON (413).
+- Connections stay open for further requests (HTTP/1.1 keep-alive) and are closed after 10 s without a request; at most 32 connections are open at a time ([docs/API.md §2.1](docs/API.md#21-connections)).
 - By default (`wait=1`) a drawing request returns once the data has been handed to the device (200). With `wait=0` it returns at once (202). A disconnected device gives 503 after 5 s; the change is kept and drawn after reconnect.
 - PNG transparency is composited over the current content.
 - `POST /brightness` while the display is off only stores the level; it is sent when the display is switched on. A brightness command sent to the device while its screen is off switches the backlight on again ([docs/DESIGN.md §10.5](docs/DESIGN.md#105-power-off-with-the-backlight-lit-2026-12-05)).
@@ -189,14 +190,14 @@ cargo test
 Style and lints (formatting rules in `rustfmt.toml`):
 
 ```bash
-cargo fmt --check && cargo clippy --all-targets --features hw-tools
+cargo fmt --check && cargo clippy --all-targets --features hw-tests
 ```
 
 ```bash
 cargo build --release && uv run tests/e2e.py target/release/lcdd
 ```
 
-The end-to-end test starts the daemon against a simulated display on a pseudo-terminal. The simulated display decodes the protocol and keeps its own framebuffer. The test checks pixel equality with `/framebuffer`, command order around power on/off, the error codes, the MCP bridge (`lcdd-mcp`, which must be next to `lcdd`) and reconnect after a simulated unplug.
+The end-to-end test starts the daemon against a simulated display on a pseudo-terminal. The simulated display decodes the protocol and keeps its own framebuffer. The test checks pixel equality with `/framebuffer`, command order around power on/off, the error codes, the HTTP connection limits (keep-alive, timeouts, body and header sizes, connection count), the MCP bridge (`lcdd-mcp`, which must be next to `lcdd`) and reconnect after a simulated unplug.
 
 ## MCP
 
@@ -242,13 +243,22 @@ The unit file is [contrib/lcdd.service](contrib/lcdd.service). Install it as `/e
 ```ini
 [Unit]
 Description=USB LCD display daemon (lcdd)
-# Find the device unit with: systemd-escape -p --suffix=device /dev/serial/by-id/usb-REPLACE_ME-if00
-After=dev-serial-by\x2did-usb\x2dREPLACE_ME\x2dif00.device
+# stopped before the network at shutdown; network-online.target is not needed for
+# --listen 0.0.0.0 (binding the wildcard address needs no configured interface)
+After=network.target
+# The display is addressed by the USB port it is plugged into (/dev/serial/by-path/).
+# All modules report the same serial number, so /dev/serial/by-id/ cannot tell two of
+# them apart; by-path can, but it changes when the cable is moved to another port.
+# For a single display that may move between ports, use its /dev/serial/by-id/ path.
+# The path appears in ExecStart=, After= and WantedBy=. To change it:
+#   ls -l /dev/serial/by-path/
+#   systemd-escape -p --suffix=device /dev/serial/by-path/NAME
+# and put the path in ExecStart= and the escaped unit name in After= and WantedBy=.
+After=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
 
 [Service]
 Type=exec
-# Find the device path with: ls -l /dev/serial/by-id/
-ExecStart=/usr/local/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash /dev/serial/by-id/usb-REPLACE_ME-if00
+ExecStart=/usr/local/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
 Restart=always
 RestartSec=2
 
@@ -290,12 +300,13 @@ IPAddressDeny=any
 IPAddressAllow=localhost
 IPAddressAllow=192.168.0.0/16
 
-# resources: 11 threads when idle, more with concurrent connections; decoder limit 16 MiB per request
-TasksMax=64
+# resources: 4 threads, at most 8 while images are decoded; at most 32 connections with
+# request bodies of at most 2 MiB each
+TasksMax=16
 MemoryMax=128M
 
 [Install]
-WantedBy=dev-serial-by\x2did-usb\x2dREPLACE_ME\x2dif00.device
+WantedBy=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
 ```
 
 ### What differs from the daemon defaults
@@ -317,6 +328,7 @@ The HTTP API has **no authentication and no TLS**. With this unit, every host in
 ### Start and device binding
 
 - `After=` orders the service after the serial device unit when both are being started.
+- `After=network.target` makes systemd stop the daemon before the network at shutdown, so open connections are closed by the daemon. `network-online.target` is not needed: binding `0.0.0.0` works before any interface is configured. With `--listen` on a specific LAN address the bind fails until that address exists; the daemon then exits and `Restart=always` retries it every 2 s.
 - `WantedBy=` the device unit makes systemd start the service when the display appears, at boot or on plug-in. It is not started with `multi-user.target`.
 - Unplugging does not stop the service. The daemon keeps running and reopens the device after a replug.
 - `Restart=always` with `RestartSec=2` restarts the daemon if the process exits.
@@ -326,22 +338,37 @@ The HTTP API has **no authentication and no TLS**. With this unit, every host in
 - `DynamicUser=yes` runs the daemon as a temporary unprivileged user. `SupplementaryGroups=` gives it access to the serial device: `dialout` on Debian, Ubuntu and Fedora, `uucp` on Arch.
 - `DevicePolicy=closed` with `DeviceAllow=char-ttyACM rw` permits ttyACM devices in addition to the standard pseudo-devices such as `/dev/null`.
 - The `Protect*`, `Restrict*`, capability and system call settings limit access to the file system and the kernel.
-- `TasksMax=64` and `MemoryMax=128M` limit resources. An idle daemon already has 11 threads, and the HTTP library adds threads for concurrent connections. When the limit is reached, the daemon can stop accepting connections while the process stays alive, so `Restart=` does not help. Raise `TasksMax=` if several clients connect at once.
+- `TasksMax=16` and `MemoryMax=128M` limit resources. The daemon has a fixed number of threads: 4, and at most 8 while images are decoded, independent of the number of connections. At most 32 connections are open at a time, each with a request body of at most 2 MiB, so request bodies take at most 64 MiB.
+
+### Device path
+
+udev creates two stable names for the display, both symbolic links to the current `/dev/ttyACM*`:
+
+| Path | Identifies | Example |
+|---|---|---|
+| `/dev/serial/by-path/...` | the USB port the display is plugged into (controller and hub chain) | `/dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0` |
+| `/dev/serial/by-id/...` | the device: manufacturer, product and serial number | `/dev/serial/by-id/usb-2017-2-25_UsbMonitor_USB35INCHIPSV2-if00` |
+
+Both stay the same when the device re-enumerates as `ttyACM1` after a replug. The unit uses the by-path name:
+
+- All modules of this type report the same serial number (`USB35INCHIPSV2`). With two displays connected, the by-id link points to only one of them; the by-path links tell them apart.
+- A by-path name changes when the cable is moved to another port or behind another hub, and on a PC also when the PCI address of the USB controller changes (for example after adding a PCIe card). The daemon then keeps trying to open the old path, and the unit is no longer started on plug-in.
+- For a single display that may move between ports, use the by-id name instead.
+
+udev also creates a by-path name with the USB revision (`...-usbv2-0:4:1.0`); the unit uses the name without it, which older udev versions also create.
 
 ### Install
 
-Use the `/dev/serial/by-id/...` path. It stays the same when the device re-enumerates as `ttyACM1` after a replug.
-
-1. Find the device path:
+1. Find the device path (see [Device path](#device-path)):
 
    ```bash
-   ls -l /dev/serial/by-id/
+   ls -l /dev/serial/by-path/
    ```
 
 2. Get the name of its device unit (use your path):
 
    ```bash
-   systemd-escape -p --suffix=device /dev/serial/by-id/usb-REPLACE_ME-if00
+   systemd-escape -p --suffix=device /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
    ```
 
 3. Copy the unit file. In a release archive it is `lcdd.service` in the top directory.
@@ -350,11 +377,11 @@ Use the `/dev/serial/by-id/...` path. It stays the same when the device re-enume
    sudo install -m 0644 contrib/lcdd.service /etc/systemd/system/lcdd.service
    ```
 
-4. Edit `/etc/systemd/system/lcdd.service`:
+4. Edit `/etc/systemd/system/lcdd.service` if your path differs from the one in the unit:
 
-   - in `ExecStart=`, replace the device path,
-   - in `After=` and `WantedBy=`, replace `dev-serial-by\x2did-usb\x2dREPLACE_ME\x2dif00.device` with the output of step 2, keeping the `\x2d` sequences as printed,
-   - check the group and the subnet.
+   - in `ExecStart=`, the device path,
+   - in `After=` and `WantedBy=`, the device unit from step 2, with the `\x2d` sequences as printed,
+   - the group and the subnet.
 
 5. Check, enable and start:
 
@@ -369,7 +396,7 @@ After changing `WantedBy=` in an already enabled unit, run `sudo systemctl daemo
 
 ## Dependencies
 
-- `rustix` (termios, fcntl, poll), `tiny_http`, `image` (PNG and JPEG only), `serde`, `serde_json`
+- `rustix` (termios, fcntl, poll), `hyper` with `hyper-util` and `http-body-util` (HTTP/1.1 server), `tokio` (async runtime for HTTP), `image` (PNG and JPEG only), `serde`, `serde_json`
 - test only: Python with Pillow (via `uv`)
 - MCP bridge: no additional crates
 

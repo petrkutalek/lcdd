@@ -2,14 +2,25 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
-## Unreleased
+## 2.0.0 – 2026-12-05
 
+- `lcdd`: HTTP daemon for 3.5" USB LCD modules (Turing Smart Screen / UsbMonitor rev. A, 320×480).
+  - REST API: `/status`, `/framebuffer`, `/power`, `/brightness`, `/image` (PNG/JPEG with alpha), `/fill`, `/refresh`.
+  - HTTP/1.1 server on hyper and tokio with a fixed number of threads; the serial port is driven by its own thread.
+  - Persistent connections (keep-alive) with a 10 s idle timeout, pipelining, at most 32 open connections.
+  - Fixed request limits: image bodies 2 MiB, JSON bodies 4 KiB (`413`), request head 16 KiB (`431`), head timeout 10 s, body timeout 30 s (`408`).
+  - Strict query parameters on every path; a panic while handling a request gives `500` and the daemon keeps serving.
+  - `--listen`, `--brightness`, `--background`, `--initial-power off|on|first-image|splash`, built-in splash screen.
+  - Only changed pixels are sent; reconnect after unplug with a full redraw.
+- `lcdd-mcp`: MCP bridge (stdio ↔ REST API), MCP specification 2025-11-25 (2025-06-18 and 2025-03-26 accepted).
+- `lcdd bench` and `lcdd probe` behind the cargo feature `hw-tests`.
 - systemd unit (`contrib/lcdd.service`):
+  - bound to the serial device by its USB port (`/dev/serial/by-path/...`), started when the device appears,
+  - ordered after `network.target`,
   - listens on `0.0.0.0:8523`, access limited to loopback and `192.168.0.0/16`,
   - brightness 30, splash screen at start,
-  - started by the serial device unit instead of `multi-user.target`,
-  - `TasksMax` raised from 16 to 64.
-- README: systemd section rewritten to match the unit.
+  - hardened sandbox, `TasksMax=16`, `MemoryMax=128M`.
+- Documentation: README (installation, device path), HTTP API reference (`docs/API.md`, `docs/openapi.yaml`), design (`docs/DESIGN.md`), hardware testing (`docs/HW-TESTING.md`).
 
 ## 1.0.0 – 2026-12-05
 

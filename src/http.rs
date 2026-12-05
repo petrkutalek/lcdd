@@ -1,18 +1,38 @@
-//! REST adapter over the service layer (tiny_http, a fixed pool of threads).
+//! REST adapter over the service layer: HTTP/1.1 with hyper on a tokio runtime.
+//!
+//! Connection limits (docs/DESIGN.md §6.2): at most `MAX_CONNECTIONS` open connections,
+//! request heads of at most `MAX_HEADER_BYTES` that arrive within `HEADER_READ_TIMEOUT`
+//! (which also closes idle keep-alive connections), and bodies that are refused by their
+//! announced length before anything is buffered.
 
-use std::io::{self, Read};
+use std::convert::Infallible;
+use std::error::Error as StdError;
+use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
-use std::thread;
+use std::time::Duration;
 
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::body::{Body, Bytes};
+use hyper::header::{ALLOW, CONTENT_TYPE, HOST, HeaderMap, HeaderValue, ORIGIN};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
-use tiny_http::{Header, Method, Request, Response, Server};
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
-use crate::constants::HTTP_THREADS;
+use crate::constants::{
+    BODY_READ_TIMEOUT, HEADER_READ_TIMEOUT, HTTP_BLOCKING_THREADS, HTTP_WORKER_THREADS, MAX_CONNECTIONS,
+    MAX_HEADER_BYTES, MAX_IMAGE_BODY, MAX_JSON_BODY,
+};
 use crate::service::{Error, Service, parse_rgb};
 
-type Reply = (u16, &'static str, Vec<u8>);
+type Reply = Response<Full<Bytes>>;
+
+/// Pause after a failed accept() (e.g. out of file descriptors), so the loop does not spin.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,141 +57,167 @@ struct FillBody {
     color: String,
 }
 
-pub fn serve(service: Arc<Service>, listen: SocketAddr, max_body: usize) -> io::Result<()> {
-    let server =
-        Arc::new(Server::http(listen).map_err(|e| io::Error::other(format!("cannot listen on {listen}: {e}")))?);
+/// Serves the REST API on `listen` until the process ends.
+pub fn serve(service: Arc<Service>, listen: SocketAddr) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(HTTP_WORKER_THREADS)
+        .max_blocking_threads(HTTP_BLOCKING_THREADS)
+        .thread_name("http")
+        .enable_io()
+        .enable_time()
+        .build()?;
+    runtime.block_on(accept_loop(service, listen))
+}
+
+async fn accept_loop(service: Arc<Service>, listen: SocketAddr) -> io::Result<()> {
+    let listener = TcpListener::bind(listen)
+        .await
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot listen on {listen}: {e}")))?;
     eprintln!("lcdd: listening on http://{listen}");
 
-    let workers: Vec<_> = (0..HTTP_THREADS)
-        .map(|i| {
-            let server = Arc::clone(&server);
-            let service = Arc::clone(&service);
-            thread::Builder::new()
-                .name(format!("http-{i}"))
-                .spawn(move || {
-                    loop {
-                        match server.recv() {
-                            Ok(rq) => handle(&service, rq, max_body),
-                            Err(e) => eprintln!("lcdd: http: {e}"),
-                        }
-                    }
-                })
-                .expect("spawn http thread")
-        })
-        .collect();
-    // the threads loop forever and catch panics per request (see `handle`)
-    for w in workers {
-        if w.join().is_err() {
-            return Err(io::Error::other("http thread ended unexpectedly"));
-        }
-    }
-    Ok(())
-}
-
-fn handle(service: &Service, mut rq: Request, max_body: usize) {
-    // a panic fails this request only; the thread keeps serving (the message is
-    // printed by the default hook)
-    let (code, content_type, body) = panic::catch_unwind(AssertUnwindSafe(|| route(service, &mut rq, max_body)))
-        .unwrap_or_else(|_| error(500, "internal error"));
-    let mut resp = Response::from_data(body).with_status_code(code);
-    if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes()) {
-        resp = resp.with_header(h);
-    }
-    if code == 405 {
-        let allow = if matches!(rq.url().split('?').next(), Some("/status" | "/framebuffer")) { "GET" } else { "POST" };
-        if let Ok(h) = Header::from_bytes(&b"Allow"[..], allow.as_bytes()) {
-            resp = resp.with_header(h);
-        }
-    }
-    if let Err(e) = rq.respond(resp) {
-        eprintln!("lcdd: http: cannot send response: {e}");
-    }
-}
-
-fn route(service: &Service, rq: &mut Request, max_body: usize) -> Reply {
-    // browser protection: requests from web pages carry Origin; DNS rebinding carries a foreign Host
-    if header(rq, "Origin").is_some() {
-        return error(403, "requests with an Origin header are not accepted");
-    }
-    if !host_is_local(header(rq, "Host")) {
-        return error(403, "Host header must be an IP address or localhost");
-    }
-
-    let url = rq.url().to_string();
-    let (path, query) = url.split_once('?').unwrap_or((&url, ""));
-    let method = rq.method().clone();
-
-    match (path, method) {
-        ("/status", Method::Get) => json(200, &service.status()),
-        ("/framebuffer", Method::Get) => (200, "image/png", service.screenshot_png()),
-        ("/power", Method::Post) => {
-            let b: PowerBody = match json_body(rq, max_body) {
-                Ok(b) => b,
-                Err(r) => return r,
-            };
-            result(service.set_power(b.on))
-        }
-        ("/brightness", Method::Post) => {
-            let b: BrightnessBody = match json_body(rq, max_body) {
-                Ok(b) => b,
-                Err(r) => return r,
-            };
-            result(service.set_brightness(b.level))
-        }
-        ("/image", Method::Post) => {
-            let q = match Query::parse(query, &["x", "y", "w", "h", "wait"]) {
-                Ok(q) => q,
-                Err(e) => return error(400, &e),
-            };
-            let (x, y, w, h, wait) = match (q.num("x"), q.num("y"), q.num("w"), q.num("h"), q.wait()) {
-                (Ok(x), Ok(y), Ok(w), Ok(h), Ok(wait)) => (x, y, w, h, wait),
-                (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), ..) | (_, _, _, Err(e), _) | (.., Err(e)) => {
-                    return error(400, &e);
-                }
-            };
-            if !matches!(content_type(rq).as_deref(), Some("image/png" | "image/jpeg")) {
-                return error(415, "Content-Type must be image/png or image/jpeg");
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    // the limit is logged once each time it is reached, not for every refused connection
+    let mut at_limit = false;
+    loop {
+        let (stream, _peer) = match listener.accept().await {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("lcdd: http: cannot accept a connection: {e}");
+                tokio::time::sleep(ACCEPT_RETRY).await;
+                continue;
             }
-            let data = match read_body(rq, max_body) {
-                Ok(d) => d,
-                Err(r) => return r,
-            };
-            accepted(service.draw_image(x, y, w, h, &data, wait), wait)
+        };
+        let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+            if !at_limit {
+                eprintln!("lcdd: http: {MAX_CONNECTIONS} connections open; closing new ones until one ends");
+                at_limit = true;
+            }
+            drop(stream);
+            continue;
+        };
+        at_limit = false;
+        // responses are small and written at once; Nagle's algorithm would only delay them
+        if let Err(e) = stream.set_nodelay(true) {
+            eprintln!("lcdd: http: cannot set TCP_NODELAY: {e}");
         }
-        ("/fill", Method::Post) => {
-            let wait = match Query::parse(query, &["wait"]).and_then(|q| q.wait()) {
-                Ok(w) => w,
-                Err(e) => return error(400, &e),
-            };
-            let b: FillBody = match json_body(rq, max_body) {
-                Ok(b) => b,
-                Err(r) => return r,
-            };
-            let Some(rgb) = parse_rgb(&b.color) else {
-                return error(400, "color must be RRGGBB");
-            };
-            accepted(service.fill_rect(b.x, b.y, b.w, b.h, rgb, wait), wait)
-        }
-        ("/refresh", Method::Post) => {
-            let wait = match Query::parse(query, &["wait"]).and_then(|q| q.wait()) {
-                Ok(w) => w,
-                Err(e) => return error(400, &e),
-            };
-            accepted(service.refresh(wait), wait)
-        }
-        ("/status" | "/framebuffer" | "/power" | "/brightness" | "/image" | "/fill" | "/refresh", _) => {
-            error(405, "method not allowed")
-        }
-        _ => error(404, "not found"),
+
+        let service = Arc::clone(&service);
+        tokio::spawn(async move {
+            let connection = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(HEADER_READ_TIMEOUT)
+                .max_buf_size(MAX_HEADER_BYTES)
+                .serve_connection(TokioIo::new(stream), service_fn(move |rq| handle(Arc::clone(&service), rq)));
+            // errors here are client behavior (timeouts, resets, malformed requests): not logged
+            let _ = connection.await;
+            drop(slot);
+        });
     }
 }
 
-fn header<'a>(rq: &'a Request, name: &'static str) -> Option<&'a str> {
-    rq.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str())
+/// Runs the request in its own task, so that a panic fails only this request (500).
+async fn handle<B>(service: Arc<Service>, rq: Request<B>) -> Result<Reply, Infallible>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn StdError + Send + Sync>>,
+{
+    // the panic message has already been printed by the default hook
+    let reply = tokio::spawn(route(service, rq))
+        .await
+        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "internal error"));
+    Ok(reply)
 }
 
-fn content_type(rq: &Request) -> Option<String> {
-    header(rq, "Content-Type").map(|v| v.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+async fn route<B>(service: Arc<Service>, rq: Request<B>) -> Reply
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn StdError + Send + Sync>>,
+{
+    dispatch(&service, rq).await.unwrap_or_else(|e| e)
+}
+
+/// `Err` carries an error reply, so that every check can use `?`.
+async fn dispatch<B>(service: &Service, rq: Request<B>) -> Result<Reply, Reply>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn StdError + Send + Sync>>,
+{
+    let (parts, body) = rq.into_parts();
+    // browser protection: requests from web pages carry Origin; DNS rebinding carries a foreign Host
+    if parts.headers.contains_key(ORIGIN) {
+        return Err(error(StatusCode::FORBIDDEN, "requests with an Origin header are not accepted"));
+    }
+    if !host_is_local(parts.headers.get(HOST).and_then(|v| v.to_str().ok())) {
+        return Err(error(StatusCode::FORBIDDEN, "Host header must be an IP address or localhost"));
+    }
+
+    let path = parts.uri.path();
+    let query = parts.uri.query().unwrap_or("");
+    let Some((method, allow)) = allowed_method(path) else {
+        return Err(error(StatusCode::NOT_FOUND, "not found"));
+    };
+    if parts.method != method {
+        let mut reply = error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+        reply.headers_mut().insert(ALLOW, HeaderValue::from_static(allow));
+        return Err(reply);
+    }
+
+    match path {
+        "/status" => {
+            Query::parse(query, &[])?;
+            Ok(json(StatusCode::OK, &service.status()))
+        }
+        "/framebuffer" => {
+            Query::parse(query, &[])?;
+            Ok(reply(StatusCode::OK, "image/png", service.screenshot_png().await))
+        }
+        "/power" => {
+            Query::parse(query, &[])?;
+            let b: PowerBody = json_body(&parts.headers, body).await?;
+            result(service.set_power(b.on).await)
+        }
+        "/brightness" => {
+            Query::parse(query, &[])?;
+            let b: BrightnessBody = json_body(&parts.headers, body).await?;
+            result(service.set_brightness(b.level).await)
+        }
+        "/image" => {
+            let q = Query::parse(query, &["x", "y", "w", "h", "wait"])?;
+            let (x, y, w, h, wait) = (q.num("x")?, q.num("y")?, q.num("w")?, q.num("h")?, q.wait()?);
+            if !matches!(content_type(&parts.headers).as_deref(), Some("image/png" | "image/jpeg")) {
+                return Err(error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Content-Type must be image/png or image/jpeg"));
+            }
+            let data = read_body(body, MAX_IMAGE_BODY).await?;
+            accepted(service.draw_image(x, y, w, h, data, wait).await, wait)
+        }
+        "/fill" => {
+            let wait = Query::parse(query, &["wait"])?.wait()?;
+            let b: FillBody = json_body(&parts.headers, body).await?;
+            let rgb = parse_rgb(&b.color).ok_or_else(|| error(StatusCode::BAD_REQUEST, "color must be RRGGBB"))?;
+            accepted(service.fill_rect(b.x, b.y, b.w, b.h, rgb, wait).await, wait)
+        }
+        "/refresh" => {
+            let wait = Query::parse(query, &["wait"])?.wait()?;
+            accepted(service.refresh(wait).await, wait)
+        }
+        _ => unreachable!("allowed_method covers every path"),
+    }
+}
+
+/// The one method a known path accepts, with its name for the `Allow` header; `None` for
+/// unknown paths.
+fn allowed_method(path: &str) -> Option<(Method, &'static str)> {
+    match path {
+        "/status" | "/framebuffer" => Some((Method::GET, "GET")),
+        "/power" | "/brightness" | "/image" | "/fill" | "/refresh" => Some((Method::POST, "POST")),
+        _ => None,
+    }
+}
+
+/// Media type of the request body, lower case and without parameters.
+fn content_type(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(CONTENT_TYPE)?.to_str().ok()?;
+    Some(value.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
 }
 
 /// Accepts `localhost`, IPv4 and bracketed IPv6 literals, each with an optional port.
@@ -188,43 +234,53 @@ fn host_is_local(host: Option<&str>) -> bool {
     name.eq_ignore_ascii_case("localhost") || name.parse::<IpAddr>().is_ok()
 }
 
-fn read_body(rq: &mut Request, max_body: usize) -> Result<Vec<u8>, Reply> {
-    if rq.body_length().is_some_and(|n| n > max_body) {
-        return Err(error(413, "request body too large"));
+/// Reads the whole body, at most `limit` bytes within `BODY_READ_TIMEOUT`. A body whose
+/// announced length is too large is refused before any of it is read.
+async fn read_body<B>(body: B, limit: usize) -> Result<Bytes, Reply>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn StdError + Send + Sync>>,
+{
+    let too_large = || error(StatusCode::PAYLOAD_TOO_LARGE, &format!("request body larger than {limit} bytes"));
+    if body.size_hint().lower() > limit as u64 {
+        return Err(too_large());
     }
-    let mut data = Vec::new();
-    // one byte more than allowed tells "too large" apart from "exactly at the limit"
-    if let Err(e) = rq.as_reader().take(max_body as u64 + 1).read_to_end(&mut data) {
-        return Err(error(400, &format!("cannot read body: {e}")));
+    match tokio::time::timeout(BODY_READ_TIMEOUT, Limited::new(body, limit).collect()).await {
+        Ok(Ok(collected)) => Ok(collected.to_bytes()),
+        Ok(Err(e)) if e.is::<LengthLimitError>() => Err(too_large()),
+        Ok(Err(e)) => Err(error(StatusCode::BAD_REQUEST, &format!("cannot read body: {e}"))),
+        Err(_) => Err(error(StatusCode::REQUEST_TIMEOUT, "request body not received in time")),
     }
-    if data.len() > max_body {
-        return Err(error(413, "request body too large"));
-    }
-    Ok(data)
 }
 
-fn json_body<T: for<'de> Deserialize<'de>>(rq: &mut Request, max_body: usize) -> Result<T, Reply> {
-    if content_type(rq).as_deref() != Some("application/json") {
-        return Err(error(415, "Content-Type must be application/json"));
+async fn json_body<T, B>(headers: &HeaderMap, body: B) -> Result<T, Reply>
+where
+    T: for<'de> Deserialize<'de>,
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn StdError + Send + Sync>>,
+{
+    if content_type(headers).as_deref() != Some("application/json") {
+        return Err(error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json"));
     }
-    let data = read_body(rq, max_body)?;
-    serde_json::from_slice(&data).map_err(|e| error(400, &format!("invalid JSON body: {e}")))
+    let data = read_body(body, MAX_JSON_BODY).await?;
+    serde_json::from_slice(&data).map_err(|e| error(StatusCode::BAD_REQUEST, &format!("invalid JSON body: {e}")))
 }
 
+/// Query string with strict rules: only `allowed` parameters, each at most once.
 struct Query<'a> {
     pairs: Vec<(&'a str, &'a str)>,
 }
 
 impl<'a> Query<'a> {
-    fn parse(q: &'a str, allowed: &[&str]) -> Result<Query<'a>, String> {
+    fn parse(q: &'a str, allowed: &[&str]) -> Result<Query<'a>, Reply> {
         let mut pairs: Vec<(&str, &str)> = Vec::new();
         for part in q.split('&').filter(|p| !p.is_empty()) {
             let (k, v) = part.split_once('=').unwrap_or((part, ""));
             if !allowed.contains(&k) {
-                return Err(format!("unknown query parameter '{k}'"));
+                return Err(bad_request(format!("unknown query parameter '{k}'")));
             }
             if pairs.iter().any(|(pk, _)| *pk == k) {
-                return Err(format!("query parameter '{k}' given more than once"));
+                return Err(bad_request(format!("query parameter '{k}' given more than once")));
             }
             pairs.push((k, v));
         }
@@ -235,59 +291,81 @@ impl<'a> Query<'a> {
         self.pairs.iter().find(|(pk, _)| *pk == k).map(|(_, v)| *v)
     }
 
-    fn num(&self, k: &str) -> Result<u16, String> {
-        let v = self.get(k).ok_or_else(|| format!("missing query parameter '{k}'"))?;
-        v.parse().map_err(|_| format!("query parameter '{k}' must be 0..65535, got '{v}'"))
+    fn num(&self, k: &str) -> Result<u16, Reply> {
+        let v = self.get(k).ok_or_else(|| bad_request(format!("missing query parameter '{k}'")))?;
+        v.parse().map_err(|_| bad_request(format!("query parameter '{k}' must be 0..65535, got '{v}'")))
     }
 
     /// `wait` defaults to 1.
-    fn wait(&self) -> Result<bool, String> {
+    fn wait(&self) -> Result<bool, Reply> {
         match self.get("wait") {
             None | Some("1") => Ok(true),
             Some("0") => Ok(false),
-            Some(v) => Err(format!("query parameter 'wait' must be 0 or 1, got '{v}'")),
+            Some(v) => Err(bad_request(format!("query parameter 'wait' must be 0 or 1, got '{v}'"))),
         }
     }
 }
 
-fn json<T: Serialize>(code: u16, v: &T) -> Reply {
-    // serializing our own plain structs cannot fail
-    (code, "application/json", serde_json::to_vec(v).expect("JSON serialization"))
+fn reply(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) -> Reply {
+    let mut r = Response::new(Full::new(body.into()));
+    *r.status_mut() = status;
+    r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    r
 }
 
-fn error(code: u16, msg: &str) -> Reply {
-    json(code, &serde_json::json!({ "error": msg }))
+fn json<T: Serialize>(status: StatusCode, v: &T) -> Reply {
+    // serializing our own plain structs cannot fail
+    reply(status, "application/json", serde_json::to_vec(v).expect("JSON serialization"))
+}
+
+fn error(status: StatusCode, msg: &str) -> Reply {
+    json(status, &serde_json::json!({ "error": msg }))
+}
+
+fn bad_request(msg: String) -> Reply {
+    error(StatusCode::BAD_REQUEST, &msg)
 }
 
 fn service_error(e: Error) -> Reply {
     match e {
-        Error::BadRequest(m) => error(400, &m),
-        Error::UnsupportedMedia(m) => error(415, &m),
-        Error::Unprocessable(m) => error(422, &m),
-        Error::Timeout => error(503, &e.to_string()),
+        Error::BadRequest(m) => error(StatusCode::BAD_REQUEST, &m),
+        Error::UnsupportedMedia(m) => error(StatusCode::UNSUPPORTED_MEDIA_TYPE, &m),
+        Error::Unprocessable(m) => error(StatusCode::UNPROCESSABLE_ENTITY, &m),
+        Error::Timeout => error(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
         // only produced by the MCP bridge's client, never by `Service`
-        Error::Unavailable(m) => error(502, &m),
+        Error::Unavailable(m) => error(StatusCode::BAD_GATEWAY, &m),
     }
 }
 
-fn result<T: Serialize>(r: Result<T, Error>) -> Reply {
-    match r {
-        Ok(v) => json(200, &v),
-        Err(e) => service_error(e),
-    }
+fn result<T: Serialize>(r: Result<T, Error>) -> Result<Reply, Reply> {
+    r.map(|v| json(StatusCode::OK, &v)).map_err(service_error)
 }
 
 /// 200 after a flush (`wait=1`), 202 when only accepted (`wait=0`).
-fn accepted<T: Serialize>(r: Result<T, Error>, wait: bool) -> Reply {
-    match r {
-        Ok(v) => json(if wait { 200 } else { 202 }, &v),
-        Err(e) => service_error(e),
-    }
+fn accepted<T: Serialize>(r: Result<T, Error>, wait: bool) -> Result<Reply, Reply> {
+    let status = if wait { StatusCode::OK } else { StatusCode::ACCEPTED };
+    r.map(|v| json(status, &v)).map_err(service_error)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::constants::DISPLAY;
+    use crate::fb::Framebuffer;
+    use crate::worker::{Power, Shared, State};
+
+    fn service() -> Arc<Service> {
+        let desired = Framebuffer::new(DISPLAY.0, DISPLAY.1, 0);
+        Arc::new(Service::new(Arc::new(Shared::new(State::new(desired, Power::Off, 50)))))
+    }
+
+    async fn call(method: Method, uri: &str, headers: &[(&str, &str)], body: Vec<u8>) -> Reply {
+        let mut rq = Request::builder().method(method).uri(uri).header("Host", "127.0.0.1:8523");
+        for (k, v) in headers {
+            rq = rq.header(*k, *v);
+        }
+        handle(service(), rq.body(Full::new(Bytes::from(body))).unwrap()).await.unwrap()
+    }
 
     #[test]
     fn host_check() {
@@ -304,14 +382,72 @@ mod tests {
     #[test]
     fn query_parsing() {
         let q = Query::parse("x=1&y=2&w=3&h=4", &["x", "y", "w", "h", "wait"]).unwrap();
-        assert_eq!(q.num("x"), Ok(1));
-        assert_eq!(q.wait(), Ok(true));
+        assert_eq!(q.num("x").unwrap(), 1);
+        assert!(q.wait().unwrap());
         assert!(q.num("missing").is_err());
         assert!(Query::parse("x=1&x=2", &["x"]).is_err());
         assert!(Query::parse("z=1", &["x"]).is_err());
         assert!(Query::parse("x=-1", &["x"]).unwrap().num("x").is_err());
         assert!(Query::parse("x=70000", &["x"]).unwrap().num("x").is_err());
-        assert_eq!(Query::parse("wait=0", &["wait"]).unwrap().wait(), Ok(false));
+        assert!(!Query::parse("wait=0", &["wait"]).unwrap().wait().unwrap());
         assert!(Query::parse("wait=yes", &["wait"]).unwrap().wait().is_err());
+        assert!(Query::parse("t=1", &[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn routing_and_request_rules() {
+        let json_ct = [("Content-Type", "application/json")];
+        let cases = [
+            (call(Method::GET, "/status", &[], vec![]).await, StatusCode::OK),
+            (call(Method::GET, "/status?t=1", &[], vec![]).await, StatusCode::BAD_REQUEST),
+            (call(Method::GET, "/status", &[("Origin", "http://a.example")], vec![]).await, StatusCode::FORBIDDEN),
+            (call(Method::GET, "/nope", &[], vec![]).await, StatusCode::NOT_FOUND),
+            (call(Method::POST, "/power", &[], b"{\"on\":true}".to_vec()).await, StatusCode::UNSUPPORTED_MEDIA_TYPE),
+            (call(Method::POST, "/power", &json_ct, b"{\"on\":1}".to_vec()).await, StatusCode::BAD_REQUEST),
+            (
+                call(Method::POST, "/power", &json_ct, vec![b' '; MAX_JSON_BODY + 1]).await,
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                call(
+                    Method::POST,
+                    "/image?x=0&y=0&w=1&h=1",
+                    &[("Content-Type", "image/png")],
+                    vec![0; MAX_IMAGE_BODY + 1],
+                )
+                .await,
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                call(
+                    Method::POST,
+                    "/fill?wait=0",
+                    &json_ct,
+                    b"{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"color\":\"ff0000\"}".to_vec(),
+                )
+                .await,
+                StatusCode::ACCEPTED,
+            ),
+        ];
+        for (i, (reply, want)) in cases.iter().enumerate() {
+            assert_eq!(reply.status(), *want, "case {i}");
+            assert_eq!(reply.headers()[CONTENT_TYPE], "application/json", "case {i}");
+        }
+    }
+
+    #[tokio::test]
+    async fn wrong_method_names_the_allowed_one() {
+        let r = call(Method::GET, "/power", &[], vec![]).await;
+        assert_eq!(r.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(r.headers()[ALLOW], "POST");
+        let r = call(Method::POST, "/framebuffer", &[], vec![]).await;
+        assert_eq!(r.headers()[ALLOW], "GET");
+    }
+
+    #[tokio::test]
+    async fn framebuffer_is_png() {
+        let r = call(Method::GET, "/framebuffer", &[], vec![]).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[CONTENT_TYPE], "image/png");
     }
 }

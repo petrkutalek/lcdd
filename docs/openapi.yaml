@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: lcdd HTTP API
-  version: 1.0.0
+  version: 2.0.0
   summary: Control a 320x480 USB LCD (3.5", portrait, RGB565).
   description: |
     lcdd drives a 3.5" USB LCD with 320 x 480 pixels in portrait orientation.
@@ -15,7 +15,17 @@ info:
     - JSON bodies need Content-Type application/json and contain exactly the
       documented fields;
     - query strings contain only the documented parameters, each at most once;
+    - image bodies at most 2 MiB, JSON bodies at most 4 KiB (413, sent as soon as
+      the announced Content-Length is too large; the connection is then closed);
+    - request line and headers at most 16 KiB (431, no body);
     - errors are returned as {"error": "..."}.
+
+    Connections (HTTP/1.1 keep-alive): a connection stays open for further
+    requests and is closed without a response 10 s after the last response if no
+    new request has arrived, or 10 s after it was opened if the first request head
+    is incomplete. A body must arrive within 30 s (408). At most 32 connections are
+    open at a time; a further one is closed at once. Pipelined requests are answered
+    in order. Human-readable details: docs/API.md §2.1.
 
     Colors are stored as RGB565: the low bits of each channel are dropped
     (GET /framebuffer expands them by bit replication, 336699 reads back as 31659C).
@@ -37,7 +47,9 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Status" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "431": { $ref: "#/components/responses/HeadTooLarge" }
   /framebuffer:
     get:
       operationId: getFramebuffer
@@ -48,7 +60,9 @@ paths:
           content:
             image/png:
               schema: { type: string, contentMediaType: image/png }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "431": { $ref: "#/components/responses/HeadTooLarge" }
   /power:
     post:
       operationId: setPower
@@ -76,8 +90,10 @@ paths:
               schema: { $ref: "#/components/schemas/Status" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/BodyTimeout" }
         "413": { $ref: "#/components/responses/TooLarge" }
         "415": { $ref: "#/components/responses/UnsupportedMedia" }
+        "431": { $ref: "#/components/responses/HeadTooLarge" }
         "503": { $ref: "#/components/responses/Timeout" }
   /brightness:
     post:
@@ -106,8 +122,10 @@ paths:
               schema: { $ref: "#/components/schemas/Status" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/BodyTimeout" }
         "413": { $ref: "#/components/responses/TooLarge" }
         "415": { $ref: "#/components/responses/UnsupportedMedia" }
+        "431": { $ref: "#/components/responses/HeadTooLarge" }
         "503": { $ref: "#/components/responses/Timeout" }
   /image:
     post:
@@ -137,8 +155,10 @@ paths:
         "202": { $ref: "#/components/responses/Accepted" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/BodyTimeout" }
         "413": { $ref: "#/components/responses/TooLarge" }
         "415": { $ref: "#/components/responses/UnsupportedMedia" }
+        "431": { $ref: "#/components/responses/HeadTooLarge" }
         "422":
           description: The image cannot be decoded, or its size is not w x h.
           content:
@@ -174,8 +194,10 @@ paths:
         "202": { $ref: "#/components/responses/Accepted" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/BodyTimeout" }
         "413": { $ref: "#/components/responses/TooLarge" }
         "415": { $ref: "#/components/responses/UnsupportedMedia" }
+        "431": { $ref: "#/components/responses/HeadTooLarge" }
         "503": { $ref: "#/components/responses/Timeout" }
   /refresh:
     post:
@@ -188,6 +210,7 @@ paths:
         "202": { $ref: "#/components/responses/Accepted" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "431": { $ref: "#/components/responses/HeadTooLarge" }
         "503": { $ref: "#/components/responses/Timeout" }
 components:
   parameters:
@@ -298,10 +321,20 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     TooLarge:
-      description: Request body larger than the daemon's --max-body (default 4 MiB).
+      description: |
+        Request body larger than the limit: 2 MiB for images, 4 KiB for JSON.
+        Sent as soon as the announced Content-Length exceeds the limit; the
+        connection is closed afterwards.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    BodyTimeout:
+      description: The request body did not arrive completely within 30 s.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    HeadTooLarge:
+      description: Request line and headers larger than 16 KiB. No body; the connection is closed.
     UnsupportedMedia:
       description: Wrong Content-Type, or the body is neither PNG nor JPEG.
       content:

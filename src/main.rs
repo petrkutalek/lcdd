@@ -4,8 +4,9 @@ use std::sync::Arc;
 use lcdd::cli::{self, DaemonArgs, InitialPower};
 use lcdd::constants::{DISPLAY, SPLASH_PNG};
 use lcdd::fb::Framebuffer;
+use lcdd::proto::Rect;
 use lcdd::worker::{self, Power, Shared, State};
-#[cfg(feature = "hw-tools")]
+#[cfg(feature = "hw-tests")]
 use lcdd::{bench, probe};
 use lcdd::{http, proto, service};
 
@@ -27,14 +28,14 @@ fn main() -> ExitCode {
             println!("lcdd {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        #[cfg(feature = "hw-tools")]
+        #[cfg(feature = "hw-tests")]
         cli::Command::Bench(a) => bench::run(&a.device, a.brightness).map_err(|e| with_device(&a.device, e)),
-        #[cfg(feature = "hw-tools")]
+        #[cfg(feature = "hw-tests")]
         cli::Command::Probe(a) => probe::run(&a.device, a.brightness).map_err(|e| with_device(&a.device, e)),
-        #[cfg(not(feature = "hw-tools"))]
+        #[cfg(not(feature = "hw-tests"))]
         cli::Command::Bench(_) | cli::Command::Probe(_) => {
             eprintln!(
-                "lcdd: bench and probe are not in this build; rebuild with: cargo build --release --features hw-tools"
+                "lcdd: bench and probe are not in this build; rebuild with: cargo build --release --features hw-tests"
             );
             return ExitCode::from(2);
         }
@@ -49,30 +50,30 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(feature = "hw-tools")]
+#[cfg(feature = "hw-tests")]
 fn with_device(device: &std::path::Path, e: std::io::Error) -> std::io::Error {
     std::io::Error::new(e.kind(), format!("{}: {e}", device.display()))
 }
 
 fn daemon(a: DaemonArgs) -> std::io::Result<()> {
     let (r, g, b) = a.background;
-    let desired = Framebuffer::new(DISPLAY.0, DISPLAY.1, proto::rgb565(r, g, b));
+    let mut desired = Framebuffer::new(DISPLAY.0, DISPLAY.1, proto::rgb565(r, g, b));
+    if a.initial_power == InitialPower::Splash {
+        // part of the initial content, so the first flush already carries the splash
+        let rgba = service::decode(SPLASH_PNG, DISPLAY.0, DISPLAY.1)
+            .map_err(|e| std::io::Error::other(format!("built-in splash screen: {e}")))?;
+        let full = Rect::new(0, 0, DISPLAY.0, DISPLAY.1, DISPLAY).expect("full-screen rectangle");
+        desired.blend_rgba(full, &rgba);
+    }
     let power = match a.initial_power {
         InitialPower::On | InitialPower::Splash => Power::On,
         InitialPower::Off => Power::Off,
         InitialPower::FirstImage => Power::OffUntilImage,
     };
     let shared = Arc::new(Shared::new(State::new(desired, power, a.brightness)));
-
     let service = Arc::new(service::Service::new(Arc::clone(&shared)));
-    if a.initial_power == InitialPower::Splash {
-        // before the worker starts, so the first flush already carries the splash
-        service
-            .draw_image(0, 0, DISPLAY.0, DISPLAY.1, SPLASH_PNG, false)
-            .map_err(|e| std::io::Error::other(format!("built-in splash screen: {e}")))?;
-    }
 
     // the worker runs for the life of the process (see worker::spawn)
     let _worker = worker::spawn(shared, a.device.clone());
-    http::serve(service, a.listen, a.max_body)
+    http::serve(service, a.listen)
 }

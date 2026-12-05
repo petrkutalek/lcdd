@@ -41,15 +41,15 @@ impl Orientation {
     }
 }
 
-/// Rectangle in logical display coordinates: non-empty and fully inside the display.
-/// Rectangles from client input are built with `Rect::new`, which checks this; the
-/// encoders rely on it.
+/// Rectangle in logical display coordinates: non-empty and fully inside the display it was
+/// checked against. `Rect::new` is the only way to build one, so the encoders and the
+/// framebuffer can rely on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
-    pub x: u16,
-    pub y: u16,
-    pub w: u16,
-    pub h: u16,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
 }
 
 impl Rect {
@@ -64,6 +64,22 @@ impl Rect {
         Some(Rect { x, y, w, h })
     }
 
+    pub const fn x(&self) -> u16 {
+        self.x
+    }
+
+    pub const fn y(&self) -> u16 {
+        self.y
+    }
+
+    pub const fn w(&self) -> u16 {
+        self.w
+    }
+
+    pub const fn h(&self) -> u16 {
+        self.h
+    }
+
     pub const fn pixels(&self) -> usize {
         self.w as usize * self.h as usize
     }
@@ -74,7 +90,8 @@ impl Rect {
         self.pixels() * 2
     }
 
-    /// DISPLAY_BITMAP header; the end coordinates are inclusive.
+    /// DISPLAY_BITMAP header; the end coordinates are inclusive. Cannot underflow:
+    /// `w` and `h` are at least 1.
     pub fn bitmap_header(&self) -> [u8; 6] {
         header(cmd::DISPLAY_BITMAP, self.x, self.y, self.x + self.w - 1, self.y + self.h - 1)
     }

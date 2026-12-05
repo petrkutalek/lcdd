@@ -36,5 +36,34 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// time so the daemon needs no file access. Source: assets/splash.svg.
 pub const SPLASH_PNG: &[u8] = include_bytes!("../assets/splash.png");
 
-/// Number of threads serving HTTP requests.
-pub const HTTP_THREADS: usize = 4;
+/// Number of recent flushes remembered for reporting to `wait=1` requests. A request finds
+/// the flush that carried its change here, even if later flushes finished before it woke up.
+pub const FLUSH_HISTORY: usize = 16;
+
+/// Largest accepted image body. The largest valid 320x480 image without metadata is a
+/// 16-bit RGBA PNG with stored (uncompressed) data: 1 229 443 bytes; the rest is room
+/// for metadata (docs/DESIGN.md §6.3).
+pub const MAX_IMAGE_BODY: usize = 2 * 1024 * 1024;
+
+/// Largest accepted JSON body; the largest valid one (`/fill`) is below 100 bytes.
+pub const MAX_JSON_BODY: usize = 4 * 1024;
+
+/// How long the whole request body may take to arrive.
+pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Largest request head (request line and headers); larger heads get 431.
+pub const MAX_HEADER_BYTES: usize = 16 * 1024;
+
+/// A request head must arrive completely within this time. The same limit closes an idle
+/// keep-alive connection: it applies from the end of the previous response.
+pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Most simultaneously open HTTP connections; further connections are closed at once.
+/// With `MAX_IMAGE_BODY` this bounds the memory held by request bodies to 64 MiB.
+pub const MAX_CONNECTIONS: usize = 32;
+
+/// Threads of the async runtime that serve HTTP connections.
+pub const HTTP_WORKER_THREADS: usize = 2;
+
+/// Threads for blocking work of HTTP requests (image decoding, PNG encoding).
+pub const HTTP_BLOCKING_THREADS: usize = 4;

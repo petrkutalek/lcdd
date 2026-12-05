@@ -8,7 +8,7 @@
 - Your user can access the device (group `dialout` on most distributions):
 
 ```bash
-ls -l /dev/ttyACM* /dev/serial/by-id/
+ls -l /dev/ttyACM* /dev/serial/by-path/ /dev/serial/by-id/
 ```
 
 ```bash
@@ -45,10 +45,10 @@ Then unplug the display and plug it back in.
 
 ## 2. Build and unit tests
 
-`lcdd probe` and `lcdd bench` (§3–7) need the cargo feature `hw-tools`:
+`lcdd probe` and `lcdd bench` (§3–7) need the cargo feature `hw-tests`:
 
 ```bash
-cargo build --release --features hw-tools
+cargo build --release --features hw-tests
 ```
 
 ```bash
@@ -212,7 +212,7 @@ Expected: the display looks the same (full redraw of identical content), `"bytes
    - the white power-up screen disappears,
    - the full picture appears at once, including the change from step 2.
 
-If the device comes back under a different name (`ttyACM1`), the daemon keeps retrying the old path. In that case use the `/dev/serial/by-id/...` path from §1.
+If the device comes back under a different name (`ttyACM1`), the daemon keeps retrying the old path. In that case use a stable path from §1: `/dev/serial/by-path/...` names the USB port and stays valid as long as the display is plugged into the same port; `/dev/serial/by-id/...` names the device by its USB serial number, which is the same on every module of this type ([README, Device path](../README.md#device-path)).
 
 ### 8.7 Splash screen
 
@@ -302,10 +302,82 @@ uv run tools/anim.py --mode refresh --frames 10
 
 Expected with the default `--mode full` (ball radius 20 px, 6 px per frame): about 2 rectangles and 4.4 kB per frame, which is 1.4 % of a full frame, and roughly 20 ms of transfer instead of 1250 ms. The ball moves smoothly, and the background never flickers. With `--mode refresh` every frame is a full redraw (about 1.25 s each), drawn visibly from top to bottom. `--mode rect` sends only the rectangle around the ball and should give the same byte counts as `full`.
 
-### 8.11 What to report
+### 8.11 Installed service in the systemd sandbox (DESIGN §10.6)
+
+The unit in `contrib/` runs the daemon under a system call filter (`SystemCallFilter=`) with `SystemCallErrorNumber=EPERM`. A blocked call therefore does not kill the process and is not logged by the kernel; it fails with `EPERM`, which the daemon reports as `Operation not permitted (os error 1)`. A clean start alone does not show that every code path is allowed, so each path is run once. Install the unit as described in the README, then:
+
+```bash
+systemctl status lcdd
+```
+
+Expected: `active (running)`, `Tasks: 4 (limit: 16)`, log lines `listening on ...` and `connected to ...`.
+
+PNG encoding on the blocking thread pool, then the thread count:
+
+```bash
+curl -sS -o /dev/null http://127.0.0.1:8523/framebuffer; systemctl show -p TasksCurrent lcdd
+```
+
+Expected: `TasksCurrent=5`; about 10 s later `4` again.
+
+PNG decoding, waiting for the flush, and keep-alive (two requests on one connection):
+
+```bash
+curl -sS -o /tmp/fb.png http://127.0.0.1:8523/framebuffer
+```
+
+```bash
+curl -sS -w ' %{http_code} conn=%{num_connects}\n' -H 'Content-Type: image/png' --data-binary @/tmp/fb.png 'http://127.0.0.1:8523/image?x=0&y=0&w=320&h=480' --next -w ' %{http_code} conn=%{num_connects}\n' http://127.0.0.1:8523/status
+```
+
+Expected: the draw result (`"rects":0`, the image equals the panel) with `200 conn=1`, then the status with `200 conn=0`.
+
+Idle timeout: a connection that sends nothing is closed after 10 s without a response.
+
+```bash
+time (exec 3<>/dev/tcp/127.0.0.1/8523; cat <&3)
+```
+
+Expected: `real` about 10 s, no output.
+
+Unplug and replug the display, then check the log:
+
+```bash
+journalctl -u lcdd -b --no-pager | grep -iE 'not permitted|os error|panic|hung up|connected'
+```
+
+Expected: `device hung up; reconnecting`, one `cannot open ... (os error 2) (retrying)` while unplugged, then `connected to ...`. Any `os error 1` is a blocked system call. To find out which one, let the filter kill the process instead, so that the kernel logs the call number:
+
+```bash
+sudo systemctl edit lcdd
+```
+
+```ini
+[Service]
+SystemCallErrorNumber=
+```
+
+```bash
+sudo systemctl restart lcdd
+```
+
+Repeat the failing step, then:
+
+```bash
+journalctl -k -b | grep -i 'audit.*syscall='
+```
+
+`ausyscall <number>` (package `audit`) gives the name. Remove the override afterwards:
+
+```bash
+sudo systemctl revert lcdd
+```
+
+### 8.12 What to report
 
 - The daemon log.
 - The JSON responses with `bytes` and `ms` from §8.2 and §8.3.
 - For the animation (§8.10): the summary lines of `--mode full` and `--mode refresh`.
 - For the test patterns (§8.9): faults per pattern, the gamma read from `05_gamma`, and the smallest readable text size from `10_text`.
+- For the sandbox (§8.11): the `systemctl status` output and any log line with `os error 1`.
 - Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).

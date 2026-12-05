@@ -2,12 +2,12 @@
 
 This document is self-contained. It describes the HTTP API of `lcdd`, a daemon that drives a 3.5" USB LCD (320×480 pixels). Give it to a developer or an LLM that writes a client for the display. A machine-readable version of the same API is in [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
-API version: lcdd 1.0.0.
+API version: lcdd 2.0.0.
 
 ## 1. Essentials
 
 - Base URL: `http://127.0.0.1:8523` (the default; the daemon is started with `--listen ADDR:PORT`).
-- Plain HTTP/1.1 on a local address. No authentication.
+- Plain HTTP/1.1 on a local address, with keep-alive (§2.1). No authentication.
 - Display: **320 × 480 pixels, portrait**. Origin `(0, 0)` is the top-left corner; `x` grows to the right, `y` grows down. Valid pixels: `x` 0..319, `y` 0..479.
 - Colors are stored as RGB565 (5 bits red, 6 green, 5 blue). `RRGGBB` values and image pixels are converted by dropping the low bits of each channel (`GET /framebuffer` expands them back by bit replication, e.g. `336699` reads back as `31659C`). Semi-transparent pixels are blended in 8 bits per channel before the conversion.
 - The daemon keeps the whole display content in memory and sends only changed pixels to the device. Drawing the same content again costs nothing.
@@ -25,7 +25,9 @@ These apply to every endpoint.
 | JSON bodies are sent with `Content-Type: application/json` | `415` |
 | JSON bodies contain exactly the documented fields (unknown fields are refused) | `400` |
 | Query strings contain only the documented parameters, each at most once | `400` |
-| Request body at most `--max-body` bytes (default 4 194 304 = 4 MiB) | `413` |
+| Image bodies at most 2 MiB (2 097 152 bytes), JSON bodies at most 4 KiB (4 096 bytes) | `413` |
+| Request line and headers together at most 16 KiB (16 384 bytes) | `431` |
+| The request line and headers arrive within 10 s, the body within 30 s | connection closed; `408` for the body |
 
 Errors always come back as JSON:
 
@@ -34,6 +36,23 @@ Errors always come back as JSON:
 ```
 
 A web page in a browser cannot use the API (the `Origin` rule). Call it from a backend process, a script or a command-line tool.
+
+`413` is sent as soon as the announced `Content-Length` exceeds the limit, before the body is read; the daemon then closes the connection. A client that is still sending the body may see the connection closed before it reads the response. `431` and closed connections carry no JSON body.
+
+### 2.1 Connections
+
+| Item | Behavior |
+|---|---|
+| persistent connections | HTTP/1.1 connections stay open after a response (keep-alive). HTTP/1.0 connections stay open only with `Connection: keep-alive`. `Connection: close` in a request closes the connection after its response. |
+| idle timeout | a connection is closed 10 s after its last response if no new request has arrived completely, without a response |
+| request head timeout | the request line and all headers must arrive within 10 s of the connection being opened or of the previous response; otherwise the connection is closed without a response |
+| body timeout | the whole body must arrive within 30 s; otherwise `408` |
+| request head size | at most 16 KiB; otherwise `431` and the connection is closed |
+| connections | at most 32 open at a time; a further connection is closed at once, without a response, until another one ends |
+| pipelining | requests sent one after another on a connection without waiting are answered in order |
+| `Keep-Alive` response header | not sent |
+
+A client that sends updates regularly should keep one connection open and send one request at a time on it, for example one `http.client.HTTPConnection` in Python. If more than 10 s pass between two requests, the daemon has closed the connection in the meantime and the next request on it fails (in Python with `RemoteDisconnected` or `BrokenPipeError`): close the connection and send the request again on a new one. Every request of this API can be repeated without harm. `curl` reuses one connection for several URLs given in one command. The MCP bridge `lcdd-mcp` opens a new connection for each call.
 
 ## 3. Endpoints
 
@@ -212,9 +231,11 @@ With `wait=0`, rapid updates of the same area are merged: only the latest conten
 | `403` | `Origin` header present, or `Host` not local | call from a non-browser client, use `127.0.0.1` or `localhost` in the URL |
 | `404` | unknown path | – |
 | `405` | wrong method; see `Allow` | – |
-| `413` | body too large | send a smaller image (PNG compresses flat UI graphics well) |
+| `408` | the body did not arrive within 30 s | send the body right after the headers |
+| `413` | body too large (images 2 MiB, JSON 4 KiB) | send a smaller image; strip metadata (EXIF, ICC profiles, text chunks) |
 | `415` | wrong `Content-Type`, or the image is neither PNG nor JPEG | – |
 | `422` | image cannot be decoded, or its size is not `w`×`h` | render the image at exactly `w`×`h` |
+| `431` | request line and headers larger than 16 KiB (no JSON body) | send fewer or shorter headers |
 | `503` | the change is stored but could not be sent within 5 s (device unplugged or busy) | retry later or check `GET /status` (`connected`); the change is drawn after reconnect anyway |
 
 ## 5. Client guidelines
@@ -227,7 +248,7 @@ With `wait=0`, rapid updates of the same area are merged: only the latest conten
 - **Use transparency** to draw shapes or text over existing content without redrawing the background.
 - **Check `GET /status`** at startup: `connected` and `power`. Switch the display on with `POST /power {"on": true}` if needed.
 - **Handle `503`** as "not shown yet", not as a lost update.
-- **Do not open many parallel connections.** The server handles up to 4 requests at a time, and all transfers to the device go through one serial line anyway. Send updates from one place, one request at a time.
+- **Use one connection, one request at a time.** All transfers to the device go through one serial line, so parallel requests do not finish sooner. At most 32 connections can be open at a time (§2.1).
 
 ## 6. Examples
 
@@ -315,10 +336,11 @@ if __name__ == "__main__":
 | display | 320 × 480 px, portrait, RGB565 |
 | image formats | PNG (with alpha), JPEG |
 | image size | exactly `w` × `h`, at most 320 × 480 |
-| max request body | 4 MiB (daemon option `--max-body`) |
+| max request body | images 2 MiB, JSON 4 KiB |
+| max request line and headers | 16 KiB |
+| connections | at most 32 open; closed after 10 s without a request |
 | wait timeout | 5 s |
 | throughput to device | about 246 kB/s (full screen 1.25 s) |
-| server threads | 4 |
 | authentication | none; local access only |
 | state persistence | in memory only; a daemon restart starts with the configured background or splash |
 

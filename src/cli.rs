@@ -19,11 +19,10 @@ options:
                            on           on at once, showing the background
                            first-image  off until the first /image or /fill is drawn
                            splash       on with the built-in splash screen
-  --max-body BYTES       max HTTP request body size       (default 4194304)
   --help                 show this help
   --version              show the version
 
-subcommands (only in builds with the cargo feature hw-tools):
+subcommands (only in builds with the cargo feature hw-tests):
   bench   measure throughput and per-command overhead
   probe   interactive checks of power-off and brightness behavior";
 
@@ -43,7 +42,6 @@ pub struct DaemonArgs {
     pub brightness: u8,
     pub background: (u8, u8, u8),
     pub initial_power: InitialPower,
-    pub max_body: usize,
 }
 
 /// Arguments of the hardware tools (`bench`, `probe`).
@@ -86,7 +84,6 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     let mut brightness: Option<u8> = None;
     let mut background: Option<(u8, u8, u8)> = None;
     let mut initial_power: Option<InitialPower> = None;
-    let mut max_body: Option<usize> = None;
 
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -110,15 +107,6 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 };
                 set(&mut initial_power, &arg, mode)?
             }
-            "--max-body" if daemon => {
-                let v = value(&mut it, &arg)?;
-                let n = v
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|&n| n > 0)
-                    .ok_or_else(|| format!("--max-body: invalid value '{v}'"))?;
-                set(&mut max_body, &arg, n)?
-            }
             s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
             _ => {
                 if device.is_some() {
@@ -140,7 +128,6 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             brightness,
             background: background.unwrap_or((0, 0, 0)),
             initial_power: initial_power.unwrap_or(InitialPower::FirstImage),
-            max_body: max_body.unwrap_or(4 * 1024 * 1024),
         }),
     })
 }
@@ -189,7 +176,6 @@ mod tests {
                 brightness: 50,
                 background: (0, 0, 0),
                 initial_power: InitialPower::FirstImage,
-                max_body: 4 * 1024 * 1024,
             })
         );
     }
@@ -205,8 +191,6 @@ mod tests {
             "ff8000",
             "--initial-power",
             "off",
-            "--max-body",
-            "1000",
             "/dev/x",
         ])
         .unwrap();
@@ -215,7 +199,6 @@ mod tests {
         assert_eq!(d.brightness, 100);
         assert_eq!(d.background, (255, 128, 0));
         assert_eq!(d.initial_power, InitialPower::Off);
-        assert_eq!(d.max_body, 1000);
     }
 
     #[test]
@@ -254,7 +237,7 @@ mod tests {
         assert!(p(&["--brightness", "5", "--brightness", "6", "/a"]).is_err());
         assert!(p(&["--background", "12345", "/a"]).is_err());
         assert!(p(&["--background", "+12345", "/a"]).is_err());
-        assert!(p(&["--max-body", "0", "/a"]).is_err());
+        assert!(p(&["--max-body", "4096", "/a"]).is_err());
         assert!(p(&["--listen"]).is_err());
         assert!(p(&["--foo", "/a"]).is_err());
     }

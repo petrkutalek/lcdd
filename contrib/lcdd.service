@@ -1,12 +1,21 @@
 [Unit]
 Description=USB LCD display daemon (lcdd)
-# Find the device unit with: systemd-escape -p --suffix=device /dev/serial/by-id/usb-REPLACE_ME-if00
-After=dev-serial-by\x2did-usb\x2dREPLACE_ME\x2dif00.device
+# stopped before the network at shutdown; network-online.target is not needed for
+# --listen 0.0.0.0 (binding the wildcard address needs no configured interface)
+After=network.target
+# The display is addressed by the USB port it is plugged into (/dev/serial/by-path/).
+# All modules report the same serial number, so /dev/serial/by-id/ cannot tell two of
+# them apart; by-path can, but it changes when the cable is moved to another port.
+# For a single display that may move between ports, use its /dev/serial/by-id/ path.
+# The path appears in ExecStart=, After= and WantedBy=. To change it:
+#   ls -l /dev/serial/by-path/
+#   systemd-escape -p --suffix=device /dev/serial/by-path/NAME
+# and put the path in ExecStart= and the escaped unit name in After= and WantedBy=.
+After=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
 
 [Service]
 Type=exec
-# Find the device path with: ls -l /dev/serial/by-id/
-ExecStart=/usr/local/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash /dev/serial/by-id/usb-REPLACE_ME-if00
+ExecStart=/usr/local/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
 Restart=always
 RestartSec=2
 
@@ -48,9 +57,10 @@ IPAddressDeny=any
 IPAddressAllow=localhost
 IPAddressAllow=192.168.0.0/16
 
-# resources: 11 threads when idle, more with concurrent connections; decoder limit 16 MiB per request
-TasksMax=64
+# resources: 4 threads, at most 8 while images are decoded; at most 32 connections with
+# request bodies of at most 2 MiB each
+TasksMax=16
 MemoryMax=128M
 
 [Install]
-WantedBy=dev-serial-by\x2did-usb\x2dREPLACE_ME\x2dif00.device
+WantedBy=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device

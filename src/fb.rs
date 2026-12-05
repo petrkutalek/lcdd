@@ -14,23 +14,34 @@ impl Framebuffer {
         Framebuffer { width, height, px: vec![color; usize::from(width) * usize::from(height)] }
     }
 
-    fn index(&self, x: u16, y: u16) -> usize {
-        usize::from(y) * usize::from(self.width) + usize::from(x)
+    /// Panics if `r` is not inside this framebuffer. A `Rect` is checked against a display
+    /// size when it is built; this catches one used with a framebuffer of another size.
+    fn check(&self, r: Rect) {
+        let inside = u32::from(r.x()) + u32::from(r.w()) <= u32::from(self.width)
+            && u32::from(r.y()) + u32::from(r.h()) <= u32::from(self.height);
+        assert!(inside, "{r:?} is outside the {}x{} framebuffer", self.width, self.height);
+    }
+
+    /// Indices of the first pixel of each row of `r`. The iterator does not borrow the
+    /// framebuffer, so the pixels can be modified while iterating.
+    fn rows(&self, r: Rect) -> impl Iterator<Item = usize> + use<> {
+        self.check(r);
+        let (width, x) = (usize::from(self.width), usize::from(r.x()));
+        (usize::from(r.y())..usize::from(r.y()) + usize::from(r.h())).map(move |y| y * width + x)
     }
 
     pub fn fill_rect(&mut self, r: Rect, color: u16) {
-        for y in r.y..r.y + r.h {
-            let start = self.index(r.x, y);
-            self.px[start..start + usize::from(r.w)].fill(color);
+        let w = usize::from(r.w());
+        for start in self.rows(r) {
+            self.px[start..start + w].fill(color);
         }
     }
 
     /// Composites straight-alpha RGBA8 pixels (`r.w * r.h * 4` bytes, row-major) onto the rectangle.
     pub fn blend_rgba(&mut self, r: Rect, rgba: &[u8]) {
         assert_eq!(rgba.len(), r.pixels() * 4, "RGBA buffer does not match rectangle");
-        let w = usize::from(r.w);
-        for (row, src) in rgba.chunks_exact(w * 4).enumerate() {
-            let start = self.index(r.x, r.y + row as u16);
+        let w = usize::from(r.w());
+        for (start, src) in self.rows(r).zip(rgba.chunks_exact(w * 4)) {
             let (pixels, _) = src.as_chunks::<4>();
             for (dst, &[r, g, b, a]) in self.px[start..start + w].iter_mut().zip(pixels) {
                 *dst = blend(*dst, r, g, b, a);
@@ -40,10 +51,10 @@ impl Framebuffer {
 
     /// Copies the pixels of `r` row by row.
     pub fn read_rect(&self, r: Rect) -> Vec<u16> {
+        let w = usize::from(r.w());
         let mut out = Vec::with_capacity(r.pixels());
-        for y in r.y..r.y + r.h {
-            let start = self.index(r.x, y);
-            out.extend_from_slice(&self.px[start..start + usize::from(r.w)]);
+        for start in self.rows(r) {
+            out.extend_from_slice(&self.px[start..start + w]);
         }
         out
     }
@@ -51,9 +62,9 @@ impl Framebuffer {
     /// Writes `pixels` (row-major, `r.w * r.h`) into `r`.
     pub fn write_rect(&mut self, r: Rect, pixels: &[u16]) {
         assert_eq!(pixels.len(), r.pixels(), "pixel buffer does not match rectangle");
-        for (row, src) in pixels.chunks_exact(usize::from(r.w)).enumerate() {
-            let start = self.index(r.x, r.y + row as u16);
-            self.px[start..start + src.len()].copy_from_slice(src);
+        let w = usize::from(r.w());
+        for (start, src) in self.rows(r).zip(pixels.chunks_exact(w)) {
+            self.px[start..start + w].copy_from_slice(src);
         }
     }
 
@@ -123,6 +134,13 @@ mod tests {
         fb.write_rect(rect(2, 1, 2, 2), &[1, 2, 3, 4]);
         assert_eq!(fb.read_rect(rect(2, 1, 2, 2)), vec![1, 2, 3, 4]);
         assert_eq!(fb.px[0..6], [0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "outside the 4x3 framebuffer")]
+    fn rect_of_a_larger_display_is_refused() {
+        let mut fb = Framebuffer::new(4, 3, 0);
+        fb.fill_rect(Rect::new(2, 0, 3, 1, (320, 480)).unwrap(), 1);
     }
 
     #[test]

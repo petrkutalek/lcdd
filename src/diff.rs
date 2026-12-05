@@ -30,14 +30,17 @@ impl Box2 {
         Box2 { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
     }
 
-    fn to_rect(self) -> Rect {
-        // boxes come from framebuffer coordinates, which are u16
-        Rect {
-            x: self.x0 as u16,
-            y: self.y0 as u16,
-            w: (self.x1 - self.x0 + 1) as u16,
-            h: (self.y1 - self.y0 + 1) as u16,
-        }
+    /// Boxes come from coordinates inside `fb`, so they always form a valid rectangle.
+    fn to_rect(self, fb: &Framebuffer) -> Rect {
+        let to_u16 = |v: usize| u16::try_from(v).expect("framebuffer coordinates fit in u16");
+        Rect::new(
+            to_u16(self.x0),
+            to_u16(self.y0),
+            to_u16(self.x1 - self.x0 + 1),
+            to_u16(self.y1 - self.y0 + 1),
+            (fb.width, fb.height),
+        )
+        .expect("diff rectangle inside the framebuffer")
     }
 }
 
@@ -46,7 +49,8 @@ impl Box2 {
 pub fn diff(desired: &Framebuffer, panel: Option<&Framebuffer>, c: usize, max_rects: usize) -> Vec<Rect> {
     let (w, h) = (usize::from(desired.width), usize::from(desired.height));
     let Some(panel) = panel else {
-        return vec![Rect { x: 0, y: 0, w: desired.width, h: desired.height }];
+        let all = Box2 { x0: 0, y0: 0, x1: w - 1, y1: h - 1 };
+        return vec![all.to_rect(desired)];
     };
     assert_eq!(desired.px.len(), panel.px.len(), "framebuffer sizes differ");
     let changed = |x: usize, y: usize| desired.px[y * w + x] != panel.px[y * w + x];
@@ -150,7 +154,7 @@ pub fn diff(desired: &Framebuffer, panel: Option<&Framebuffer>, c: usize, max_re
         rects = vec![all];
     }
     rects.sort_by_key(|r| (r.y0, r.x0));
-    rects.into_iter().map(Box2::to_rect).collect()
+    rects.into_iter().map(|r| r.to_rect(desired)).collect()
 }
 
 #[cfg(test)]
@@ -168,17 +172,21 @@ mod tests {
         f.px[y * w + x] = v;
     }
 
+    fn rect(x: u16, y: u16, w: u16, h: u16) -> Rect {
+        Rect::new(x, y, w, h, (320, 480)).unwrap()
+    }
+
     fn covers(rects: &[Rect], x: usize, y: usize) -> bool {
         rects.iter().any(|r| {
-            (usize::from(r.x)..usize::from(r.x + r.w)).contains(&x)
-                && (usize::from(r.y)..usize::from(r.y + r.h)).contains(&y)
+            (usize::from(r.x())..usize::from(r.x() + r.w())).contains(&x)
+                && (usize::from(r.y())..usize::from(r.y() + r.h())).contains(&y)
         })
     }
 
     #[test]
     fn unknown_panel_is_full_screen() {
         let d = fb(320, 480);
-        assert_eq!(diff(&d, None, C, 64), vec![Rect { x: 0, y: 0, w: 320, h: 480 }]);
+        assert_eq!(diff(&d, None, C, 64), vec![rect(0, 0, 320, 480)]);
     }
 
     #[test]
@@ -192,7 +200,7 @@ mod tests {
         let p = fb(320, 480);
         let mut d = p.clone();
         set(&mut d, 10, 20, 1);
-        assert_eq!(diff(&d, Some(&p), C, 64), vec![Rect { x: 10, y: 20, w: 1, h: 1 }]);
+        assert_eq!(diff(&d, Some(&p), C, 64), vec![rect(10, 20, 1, 1)]);
     }
 
     #[test]
@@ -201,7 +209,7 @@ mod tests {
         let mut d = p.clone();
         set(&mut d, 0, 5, 1);
         set(&mut d, 300, 5, 1);
-        assert_eq!(diff(&d, Some(&p), C, 64), vec![Rect { x: 0, y: 5, w: 1, h: 1 }, Rect { x: 300, y: 5, w: 1, h: 1 }]);
+        assert_eq!(diff(&d, Some(&p), C, 64), vec![rect(0, 5, 1, 1), rect(300, 5, 1, 1)]);
     }
 
     #[test]
@@ -211,7 +219,7 @@ mod tests {
         // gap of 3 columns costs 6 B < C
         set(&mut d, 10, 5, 1);
         set(&mut d, 14, 5, 1);
-        assert_eq!(diff(&d, Some(&p), C, 64), vec![Rect { x: 10, y: 5, w: 5, h: 1 }]);
+        assert_eq!(diff(&d, Some(&p), C, 64), vec![rect(10, 5, 5, 1)]);
     }
 
     #[test]
@@ -231,14 +239,7 @@ mod tests {
                 set(&mut d, x, y, 3);
             }
         }
-        assert_eq!(
-            diff(&d, Some(&p), C, 64),
-            vec![
-                Rect { x: 5, y: 10, w: 60, h: 20 },
-                Rect { x: 250, y: 10, w: 60, h: 20 },
-                Rect { x: 0, y: 400, w: 320, h: 10 },
-            ]
-        );
+        assert_eq!(diff(&d, Some(&p), C, 64), vec![rect(5, 10, 60, 20), rect(250, 10, 60, 20), rect(0, 400, 320, 10),]);
     }
 
     #[test]
@@ -283,7 +284,7 @@ mod tests {
             let rects = diff(&d, Some(&p), C, max);
             assert!(rects.len() <= max);
             for r in &rects {
-                assert!(r.w > 0 && r.h > 0 && r.x + r.w <= w && r.y + r.h <= h);
+                assert!(r.w() > 0 && r.h() > 0 && r.x() + r.w() <= w && r.y() + r.h() <= h);
             }
             for y in 0..usize::from(h) {
                 for x in 0..usize::from(w) {

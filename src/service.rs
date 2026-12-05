@@ -1,10 +1,13 @@
 //! Service layer of the daemon: the display operations behind the REST API, independent
 //! of HTTP. Also holds the types shared with the MCP bridge (`Error`, `Status`,
 //! `DrawResult`) and the input helpers used by all front ends (`parse_rgb`, `sniff`).
+//!
+//! Operations that wait for the device are async: a waiting request holds no thread.
+//! CPU-bound work (image decoding, PNG encoding) runs on the runtime's blocking threads.
 
 use std::io::Cursor;
+use std::panic;
 use std::sync::Arc;
-use std::time::Instant;
 
 use image::{ImageFormat, ImageReader, Limits};
 use serde::{Deserialize, Serialize};
@@ -89,33 +92,37 @@ impl Service {
     }
 
     /// Waits until the command has been sent to the device.
-    pub fn set_power(&self, on: bool) -> Result<Status, Error> {
+    pub async fn set_power(&self, on: bool) -> Result<Status, Error> {
         let generation = self.change(|st| st.power = if on { Power::On } else { Power::Off });
-        self.wait_for(generation)?;
+        self.wait_for(generation).await?;
         Ok(self.status())
     }
 
     /// Waits until the command has been sent to the device.
-    pub fn set_brightness(&self, level: u8) -> Result<Status, Error> {
+    pub async fn set_brightness(&self, level: u8) -> Result<Status, Error> {
         if level > 100 {
             return Err(Error::BadRequest(format!("brightness must be 0..100, got {level}")));
         }
         let generation = self.change(|st| st.brightness = level);
-        self.wait_for(generation)?;
+        self.wait_for(generation).await?;
         Ok(self.status())
     }
 
-    pub fn draw_image(&self, x: u16, y: u16, w: u16, h: u16, data: &[u8], wait: bool) -> Result<DrawResult, Error> {
+    /// Draws a PNG or JPEG file of exactly `w` x `h` pixels at (`x`, `y`).
+    pub async fn draw_image<D>(&self, x: u16, y: u16, w: u16, h: u16, data: D, wait: bool) -> Result<DrawResult, Error>
+    where
+        D: AsRef<[u8]> + Send + 'static,
+    {
         let rect = check_rect(x, y, w, h)?;
-        let rgba = decode(data, w, h)?;
+        let rgba = blocking(move || decode(data.as_ref(), w, h)).await?;
         let generation = self.change(|st| {
             st.desired.blend_rgba(rect, &rgba);
             first_content(&mut st.power);
         });
-        self.finish(generation, wait)
+        self.finish(generation, wait).await
     }
 
-    pub fn fill_rect(
+    pub async fn fill_rect(
         &self,
         x: u16,
         y: u16,
@@ -129,30 +136,19 @@ impl Service {
             st.desired.fill_rect(rect, rgb565(rgb.0, rgb.1, rgb.2));
             first_content(&mut st.power);
         });
-        self.finish(generation, wait)
+        self.finish(generation, wait).await
     }
 
     /// Resend the whole framebuffer.
-    pub fn refresh(&self, wait: bool) -> Result<DrawResult, Error> {
+    pub async fn refresh(&self, wait: bool) -> Result<DrawResult, Error> {
         let generation = self.change(|st| st.refresh = true);
-        self.finish(generation, wait)
+        self.finish(generation, wait).await
     }
 
     /// The desired framebuffer as PNG.
-    pub fn screenshot_png(&self) -> Vec<u8> {
+    pub async fn screenshot_png(&self) -> Vec<u8> {
         let rgb = self.shared.lock().desired.to_rgb8();
-        let mut out = Vec::new();
-        let encoder = image::codecs::png::PngEncoder::new(&mut out);
-        // encoding an in-memory RGB8 buffer of the right size cannot fail
-        image::ImageEncoder::write_image(
-            encoder,
-            &rgb,
-            u32::from(DISPLAY.0),
-            u32::from(DISPLAY.1),
-            image::ExtendedColorType::Rgb8,
-        )
-        .expect("PNG encoding of framebuffer");
-        out
+        blocking(move || encode_png(&rgb)).await
     }
 
     /// Applies `f` to the state as one change and wakes the worker. Returns the change's generation.
@@ -162,29 +158,36 @@ impl Service {
         st.write_gen += 1;
         let generation = st.write_gen;
         drop(st);
-        self.shared.cv.notify_all();
+        self.shared.notify_worker();
         generation
     }
 
-    fn finish(&self, generation: u64, wait: bool) -> Result<DrawResult, Error> {
+    async fn finish(&self, generation: u64, wait: bool) -> Result<DrawResult, Error> {
         if !wait {
             return Ok(DrawResult { flushed: false, flush: None });
         }
-        let report = self.wait_for(generation)?;
+        let report = self.wait_for(generation).await?;
         Ok(DrawResult { flushed: true, flush: Some(report) })
     }
 
-    fn wait_for(&self, generation: u64) -> Result<FlushReport, Error> {
-        let deadline = Instant::now() + WAIT_TIMEOUT;
-        let mut st = self.shared.lock();
-        while st.flushed_gen < generation {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(Error::Timeout);
-            }
-            st = self.shared.cv.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()).0;
+    /// Waits until the change `generation` has been handed to the device and returns the
+    /// report of the flush that carried it.
+    async fn wait_for(&self, generation: u64) -> Result<FlushReport, Error> {
+        let mut flushes = self.shared.subscribe_flushes();
+        let waited = tokio::time::timeout(WAIT_TIMEOUT, flushes.wait_for(|log| log.generation() >= generation)).await;
+        match waited {
+            Ok(Ok(log)) => Ok(log.report_for(generation)),
+            // the worker never drops its sender; treat it like a device that does not answer
+            Ok(Err(_)) | Err(_) => Err(Error::Timeout),
         }
-        Ok(st.stats.last_flush)
+    }
+}
+
+/// Runs CPU-bound `f` on a blocking thread. A panic in `f` continues in the caller.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => v,
+        Err(e) => panic::resume_unwind(e.into_panic()),
     }
 }
 
@@ -224,7 +227,7 @@ pub fn sniff(data: &[u8]) -> Option<ImageFormat> {
 }
 
 /// Decodes PNG/JPEG into RGBA8 and checks that it is exactly `w` x `h`.
-fn decode(data: &[u8], w: u16, h: u16) -> Result<Vec<u8>, Error> {
+pub fn decode(data: &[u8], w: u16, h: u16) -> Result<Vec<u8>, Error> {
     let format = sniff(data).ok_or_else(|| Error::UnsupportedMedia("body is neither PNG nor JPEG".into()))?;
     let mut reader = ImageReader::with_format(Cursor::new(data), format);
     let mut limits = Limits::default();
@@ -242,6 +245,21 @@ fn decode(data: &[u8], w: u16, h: u16) -> Result<Vec<u8>, Error> {
         )));
     }
     Ok(img.into_rgba8().into_raw())
+}
+
+/// Encodes a framebuffer-sized RGB8 buffer as PNG.
+fn encode_png(rgb: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    // encoding an in-memory RGB8 buffer of the right size cannot fail
+    image::ImageEncoder::write_image(
+        image::codecs::png::PngEncoder::new(&mut out),
+        rgb,
+        u32::from(DISPLAY.0),
+        u32::from(DISPLAY.1),
+        image::ExtendedColorType::Rgb8,
+    )
+    .expect("PNG encoding of framebuffer");
+    out
 }
 
 #[cfg(test)]
@@ -268,10 +286,10 @@ mod tests {
         out
     }
 
-    #[test]
-    fn draw_without_wait_updates_framebuffer_and_power() {
+    #[tokio::test]
+    async fn draw_without_wait_updates_framebuffer_and_power() {
         let s = service();
-        let r = s.draw_image(10, 10, 2, 2, &png(2, 2, [255, 0, 0, 255]), false).unwrap();
+        let r = s.draw_image(10, 10, 2, 2, png(2, 2, [255, 0, 0, 255]), false).await.unwrap();
         assert!(!r.flushed);
         let st = s.shared.lock();
         assert_eq!(st.desired.px[10 * 320 + 10], 0xF800);
@@ -279,43 +297,62 @@ mod tests {
         assert_eq!(st.power, Power::On);
     }
 
-    #[test]
-    fn rejects_bad_requests() {
+    #[tokio::test]
+    async fn rejects_bad_requests() {
         let s = service();
-        assert!(matches!(s.draw_image(319, 0, 2, 1, &png(2, 1, [0; 4]), false), Err(Error::BadRequest(_))));
-        assert!(matches!(s.draw_image(0, 0, 0, 1, &png(1, 1, [0; 4]), false), Err(Error::BadRequest(_))));
-        assert!(matches!(s.draw_image(0, 0, 3, 3, &png(2, 2, [0; 4]), false), Err(Error::Unprocessable(_))));
-        assert!(matches!(s.draw_image(0, 0, 1, 1, b"GIF89a....", false), Err(Error::UnsupportedMedia(_))));
-        assert!(matches!(s.draw_image(0, 0, 1, 1, b"\x89PNG\r\n\x1a\ngarbage", false), Err(Error::Unprocessable(_))));
-        assert!(matches!(s.set_brightness(101), Err(Error::BadRequest(_))));
+        let draw = |x, y, w, h, data: Vec<u8>| s.draw_image(x, y, w, h, data, false);
+        assert!(matches!(draw(319, 0, 2, 1, png(2, 1, [0; 4])).await, Err(Error::BadRequest(_))));
+        assert!(matches!(draw(0, 0, 0, 1, png(1, 1, [0; 4])).await, Err(Error::BadRequest(_))));
+        assert!(matches!(draw(0, 0, 3, 3, png(2, 2, [0; 4])).await, Err(Error::Unprocessable(_))));
+        assert!(matches!(draw(0, 0, 1, 1, b"GIF89a....".to_vec()).await, Err(Error::UnsupportedMedia(_))));
+        assert!(matches!(draw(0, 0, 1, 1, b"\x89PNG\r\n\x1a\ngarbage".to_vec()).await, Err(Error::Unprocessable(_))));
+        assert!(matches!(s.set_brightness(101).await, Err(Error::BadRequest(_))));
         // nothing was applied
         assert_eq!(s.shared.lock().write_gen, 0);
     }
 
-    #[test]
-    fn oversized_image_is_refused_by_decoder_limits() {
+    #[tokio::test]
+    async fn oversized_image_is_refused_by_decoder_limits() {
         let s = service();
-        let r = s.draw_image(0, 0, 320, 480, &png(321, 1, [0; 4]), false);
+        let r = s.draw_image(0, 0, 320, 480, png(321, 1, [0; 4]), false).await;
         assert!(matches!(r, Err(Error::Unprocessable(_))));
     }
 
-    #[test]
-    fn wait_times_out_without_worker() {
+    #[tokio::test(start_paused = true)]
+    async fn wait_times_out_without_worker() {
         let s = service();
-        let t0 = Instant::now();
-        assert_eq!(s.fill_rect(0, 0, 1, 1, (1, 2, 3), true).unwrap_err(), Error::Timeout);
+        let t0 = tokio::time::Instant::now();
+        assert_eq!(s.fill_rect(0, 0, 1, 1, (1, 2, 3), true).await.unwrap_err(), Error::Timeout);
         assert!(t0.elapsed() >= WAIT_TIMEOUT);
     }
 
-    #[test]
-    fn screenshot_is_png() {
+    #[tokio::test(start_paused = true)]
+    async fn wait_reports_the_flush_that_carried_the_change() {
+        let s = Arc::new(service());
+        let waiter = {
+            let s = Arc::clone(&s);
+            tokio::spawn(async move { s.fill_rect(0, 0, 1, 1, (1, 2, 3), true).await })
+        };
+        // let the request apply its change (generation 1), then play the worker
+        while s.shared.lock().write_gen == 0 {
+            tokio::task::yield_now().await;
+        }
+        s.shared.publish_flush(0, 1, FlushReport { rects: 7, bytes: 6, ms: 1.0 });
+        s.shared.publish_flush(1, 2, FlushReport { rects: 9, bytes: 6, ms: 1.0 });
+        let r = waiter.await.unwrap().unwrap();
+        assert!(r.flushed);
+        assert_eq!(r.flush.unwrap().rects, 7);
+    }
+
+    #[tokio::test]
+    async fn screenshot_is_png() {
         let s = service();
-        assert_eq!(sniff(&s.screenshot_png()), Some(ImageFormat::Png));
+        assert_eq!(sniff(&s.screenshot_png().await), Some(ImageFormat::Png));
     }
 
     #[test]
     fn splash_fits_the_display() {
-        let s = service();
-        assert!(s.draw_image(0, 0, DISPLAY.0, DISPLAY.1, crate::constants::SPLASH_PNG, false).is_ok());
+        let rgba = decode(crate::constants::SPLASH_PNG, DISPLAY.0, DISPLAY.1).unwrap();
+        assert_eq!(rgba.len(), usize::from(DISPLAY.0) * usize::from(DISPLAY.1) * 4);
     }
 }

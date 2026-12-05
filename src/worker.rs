@@ -1,5 +1,6 @@
 //! Shared display state and the serial worker, the only thread that touches the port.
 
+use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process;
@@ -8,8 +9,11 @@ use std::thread;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
-use crate::constants::{BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, MAX_RECTS, ORIENTATION, POLL_INTERVAL};
+use crate::constants::{
+    BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, FLUSH_HISTORY, MAX_RECTS, ORIENTATION, POLL_INTERVAL,
+};
 use crate::diff::diff;
 use crate::fb::Framebuffer;
 use crate::proto::{self, Rect};
@@ -73,21 +77,80 @@ impl State {
     }
 }
 
+/// A finished flush that carried the changes with generations `from + 1 ..= to`.
+#[derive(Clone, Copy, Debug)]
+struct FlushRecord {
+    from: u64,
+    to: u64,
+    report: FlushReport,
+}
+
+/// The recent flushes, published by the worker for requests that wait for their change.
+#[derive(Clone, Debug, Default)]
+pub struct FlushLog {
+    /// Highest generation handed to the device; equals `State::flushed_gen`.
+    generation: u64,
+    /// Newest last, at most `FLUSH_HISTORY` entries.
+    recent: VecDeque<FlushRecord>,
+}
+
+impl FlushLog {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Report of the flush that carried the change `generation`. If that flush is no longer
+    /// in the history, the oldest one remembered is the closest.
+    pub fn report_for(&self, generation: u64) -> FlushReport {
+        self.recent
+            .iter()
+            .find(|r| r.from < generation && generation <= r.to)
+            .or(self.recent.front())
+            .map(|r| r.report)
+            .unwrap_or_default()
+    }
+
+    fn record(&mut self, from: u64, to: u64, report: FlushReport) {
+        if self.recent.len() == FLUSH_HISTORY {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(FlushRecord { from, to, report });
+        self.generation = to;
+    }
+}
+
 pub struct Shared {
     state: Mutex<State>,
-    /// Signals both directions: new work for the worker, finished flushes for waiters.
-    pub cv: Condvar,
+    /// Wakes the worker when there is new work.
+    cv: Condvar,
+    /// Finished flushes, for requests waiting for their change (async side).
+    flushes: watch::Sender<FlushLog>,
 }
 
 impl Shared {
     pub fn new(state: State) -> Shared {
-        Shared { state: Mutex::new(state), cv: Condvar::new() }
+        Shared { state: Mutex::new(state), cv: Condvar::new(), flushes: watch::Sender::new(FlushLog::default()) }
     }
 
     /// Locks the state. A panic in another thread does not make the state unusable:
     /// every update is complete before the lock is released.
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Wakes the worker after a change of the state.
+    pub fn notify_worker(&self) {
+        self.cv.notify_all();
+    }
+
+    /// Receiver of the flush log; see `FlushLog`.
+    pub fn subscribe_flushes(&self) -> watch::Receiver<FlushLog> {
+        self.flushes.subscribe()
+    }
+
+    /// Publishes a flush that carried the generations `from + 1 ..= to`.
+    pub(crate) fn publish_flush(&self, from: u64, to: u64, report: FlushReport) {
+        self.flushes.send_modify(|log| log.record(from, to, report));
     }
 }
 
@@ -175,13 +238,17 @@ impl Worker {
                 self.panel_valid = true;
                 let report = FlushReport { rects: pieces.len(), bytes, ms: t0.elapsed().as_secs_f64() * 1e3 };
                 let mut st = self.shared.lock();
-                st.flushed_gen = st.flushed_gen.max(generation);
+                let previous = st.flushed_gen;
+                st.flushed_gen = previous.max(generation);
                 st.stats.flushes += 1;
                 st.stats.commands += commands;
                 st.stats.bytes += bytes as u64;
                 st.stats.last_flush = report;
                 drop(st);
-                self.shared.cv.notify_all();
+                // a flush without new changes (e.g. the redraw after a reconnect) completes no request
+                if generation > previous {
+                    self.shared.publish_flush(previous, generation, report);
+                }
             }
             Err(e) => self.disconnect(&format!("write failed: {e}")),
         }
@@ -284,7 +351,6 @@ impl Worker {
         st.sub_revision = sub_revision;
         st.stats.connects += 1;
         drop(st);
-        self.shared.cv.notify_all();
         eprintln!("lcdd: connected to {} ({})", self.device.display(), sub_revision.unwrap_or("unknown"));
         true
     }
@@ -295,10 +361,7 @@ impl Worker {
         self.panel_valid = false;
         self.applied_on = None;
         self.applied_brightness = None;
-        let mut st = self.shared.lock();
-        st.connected = false;
-        drop(st);
-        self.shared.cv.notify_all();
+        self.shared.lock().connected = false;
     }
 }
 
@@ -315,4 +378,39 @@ fn init(port: &mut Port) -> std::io::Result<Option<&'static str>> {
     port.write_all(&proto::screen_off())?;
     port.drain()?;
     Ok(sub_revision)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(rects: usize) -> FlushReport {
+        FlushReport { rects, bytes: 0, ms: 0.0 }
+    }
+
+    #[test]
+    fn flush_log_finds_the_flush_that_carried_a_change() {
+        let mut log = FlushLog::default();
+        log.record(0, 3, report(1));
+        log.record(3, 4, report(2));
+        log.record(4, 9, report(3));
+        assert_eq!(log.generation(), 9);
+        assert_eq!(log.report_for(1).rects, 1);
+        assert_eq!(log.report_for(3).rects, 1);
+        assert_eq!(log.report_for(4).rects, 2);
+        assert_eq!(log.report_for(5).rects, 3);
+        assert_eq!(log.report_for(9).rects, 3);
+    }
+
+    #[test]
+    fn flush_log_is_bounded() {
+        let mut log = FlushLog::default();
+        for g in 0..(FLUSH_HISTORY as u64 + 10) {
+            log.record(g, g + 1, report(g as usize + 1));
+        }
+        assert_eq!(log.recent.len(), FLUSH_HISTORY);
+        // evicted: the oldest remembered flush is reported
+        assert_eq!(log.report_for(1).rects, 11);
+        assert_eq!(log.report_for(FLUSH_HISTORY as u64 + 10).rects, FLUSH_HISTORY + 10);
+    }
 }
