@@ -671,6 +671,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `assets/splash.svg`, `assets/splash.png` | splash screen source and the embedded PNG | done |
 | `tools/anim.py` | animation over the HTTP API, shows the bytes sent per frame | done, tested against the simulated display |
 | `tools/testpat.py`, `assets/testpat_rgb565/` | panel test patterns (exact RGB565) and their generator | done |
+| `assets/retention/`, `tools/retention_exercise.sh` | checkerboards for the image retention test and the black/white clearing script (HW-TESTING §8.12) | done, script tested against the simulated display |
 | `docs/hero.png` | README picture: rendering of the module with the splash screen | done |
 | `docs/API.md`, `docs/openapi.yaml` | HTTP API reference for client authors and LLMs; OpenAPI 3.1 | done, validated |
 | `CHANGELOG.md` | release notes; the version is set in `Cargo.toml` | done |
