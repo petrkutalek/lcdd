@@ -340,6 +340,18 @@ time (exec 3<>/dev/tcp/127.0.0.1/8523; cat <&3)
 
 Expected: `real` about 10 s, no output.
 
+Stop and start the service (signal handling, `--on-exit off`):
+
+```bash
+sudo systemctl stop lcdd; systemctl show -p ExecMainStatus,Result lcdd
+```
+
+Expected: the screen goes dark at once, backlight included; `ExecMainStatus=0`, `Result=success`; log lines `SIGTERM received; stopping` and `screen switched off`. Then:
+
+```bash
+sudo systemctl start lcdd
+```
+
 Unplug and replug the display, then check the log:
 
 ```bash
@@ -436,6 +448,6 @@ Record: the brightness, the time the checkerboard was on, whether and how strong
 - The JSON responses with `bytes` and `ms` from §8.2 and §8.3.
 - For the animation (§8.10): the summary lines of `--mode full` and `--mode refresh`.
 - For the test patterns (§8.9): faults per pattern, the gamma read from `05_gamma`, and the smallest readable text size from `10_text`.
-- For the sandbox (§8.11): the `systemctl status` output and any log line with `os error 1`.
+- For the sandbox (§8.11): the `systemctl status` output, whether the screen went dark on `systemctl stop`, and any log line with `os error 1`.
 - For image retention (§8.12): brightness, time with the checkerboard, visibility of the ghost in the gray fill, the control with the inverted checkerboard, and the time until the ghost was gone.
 - Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).

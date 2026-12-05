@@ -29,6 +29,10 @@ pub const MAX_RECTS: usize = 64;
 /// How long a `wait=1` request waits for its flush. A full frame takes ~1.25 s.
 pub const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long the daemon waits for the serial worker when it stops: a flush in progress
+/// (at most a full frame, ~1.25 s) is completed, then SCREEN_OFF is sent.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// How often the worker checks the port for hang-up while idle, and retries opening it.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -64,6 +68,10 @@ pub const MAX_CONNECTIONS: usize = 32;
 
 /// Threads of the async runtime that serve HTTP connections.
 pub const HTTP_WORKER_THREADS: usize = 2;
+
+/// How long stopping the HTTP server waits for blocking work in progress (image decoding,
+/// PNG encoding) before it goes on without it.
+pub const HTTP_STOP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Threads for blocking work of HTTP requests (image decoding, PNG encoding).
 pub const HTTP_BLOCKING_THREADS: usize = 4;

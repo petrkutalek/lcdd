@@ -34,6 +34,7 @@
 | `/image` completion | `wait=1` by default (answer after the data reached the device) |
 | MCP | only as a separate bridge `lcdd-mcp` (MCP over stdio ↔ the daemon's REST API); the daemon itself has no MCP code path and no `/mcp` endpoint (§11) |
 | Power after start | `--initial-power off\|on\|first-image\|splash`, default `first-image` (screen off until the first `/image` or `/fill` is drawn) |
+| Power at exit | `--on-exit off\|keep`, default `off`: on `SIGTERM`/`SIGINT` the screen is switched off (§4.6) |
 | Splash screen | built into the binary (`include_bytes!`, `assets/splash.png`), shown with `--initial-power splash`; no file access at runtime |
 
 ## 2. Hardware
@@ -162,6 +163,21 @@ rsvg-convert -w 320 -h 480 assets/splash.svg -o assets/splash.png
 
 The SVG uses the fonts Inter and JetBrains Mono (both SIL Open Font License); a renderer without them substitutes other fonts. RGB565 has 32/64/32 levels per channel, so flat colors look best; gradients show bands.
 
+### 4.6 Stopping
+
+`SIGTERM` (`systemctl stop`, shutdown) and `SIGINT` (Ctrl+C) stop the daemon in this order:
+
+1. `signal::stop_requested` (tokio's signal handling) completes. It is polled once before the address is bound, so the handlers are in place before the first request.
+2. `http::serve` shuts the runtime down: the accept loop, every connection and every request in progress end. Blocking work in progress (decoding, PNG encoding) gets up to 1 s (`HTTP_STOP_TIMEOUT`). After this nothing changes the state any more.
+3. `Shared::stop` sets `State::lifecycle` to `Stopping` and wakes the worker. The worker completes the flush in progress, so no bitmap is cut off and the panel does not wait for pixel data that never comes (§3.3 item 2). With `--on-exit off` it then sends `SCREEN_OFF`, if the screen is on, followed by `tcdrain()`, closes the port and sets `Stopped`. Nothing follows `SCREEN_OFF`, and brightness is only ever sent while the screen is on, so the backlight goes off too (§3.3 item 7, §10.5).
+4. The main thread waits for `Stopped` for at most 3 s (`STOP_TIMEOUT`: a full frame takes 1.25 s) and exits with status 0. If the worker does not finish in time, e.g. because a write to the device blocks, the daemon logs it and exits anyway.
+
+While the device is unplugged, the worker waits for its next open attempt; the stop request ends that wait, so the daemon exits at once. `--on-exit keep` skips `SCREEN_OFF` and leaves the last content on.
+
+Reason: the display is powered by USB, and many computers keep USB powered while off or suspended (USB standby power). Without a `SCREEN_OFF` on exit the backlight stays on with a still image, which wastes power and, on an IPS panel, can leave retention (HW-TESTING §8.12). The same complaint appears in turing-smart-screen-python (issues #181, #531, #687, PR #1082).
+
+A dedicated signal thread with `sigwait()` would not need tokio, but blocking the signals in every thread needs `sigprocmask()`/`pthread_sigmask()`, which `rustix` offers only as unsafe functions of its `runtime` module, and lcdd has no `unsafe` code (§8). tokio's signal handling adds one package (`signal-hook-registry`) and about 45 kB to `lcdd`. It uses `sigaction()` and a `socketpair()`; `RestrictAddressFamilies=` in the unit restricts only `socket()`, and `@system-service` contains both calls (HW-TESTING §8.11 checks the stop in the sandbox).
+
 ## 5. Diff → rectangles
 
 ![diff](diff-rects.svg)
@@ -277,12 +293,12 @@ The server speaks HTTP/1.1 only (`hyper::server::conn::http1`). Client-facing de
 
 ```
 lcdd [--listen ADDR:PORT] [--brightness 0..100] [--background RRGGBB]
-     [--initial-power off|on|first-image|splash] <DEVICE>
+     [--initial-power off|on|first-image|splash] [--on-exit off|keep] <DEVICE>
 lcdd bench [--brightness 0..100] <DEVICE>
 lcdd probe [--brightness 0..100] <DEVICE>
 ```
 
-`bench` and `probe` are compiled only with the cargo feature `hw-tests` (`cargo build --release --features hw-tests`). The parser accepts the subcommands in every build; without the feature, `lcdd` reports how to rebuild and exits with code 2. Leaving them out makes the default `lcdd` 34 kB smaller (1 175 464 B instead of 1 209 608 B) and keeps code that writes test patterns to the device out of production builds.
+`bench` and `probe` are compiled only with the cargo feature `hw-tests` (`cargo build --release --features hw-tests`). The parser accepts the subcommands in every build; without the feature, `lcdd` reports how to rebuild and exits with code 2. Leaving them out makes the default `lcdd` 34 kB smaller (1 220 904 B instead of 1 254 488 B) and keeps code that writes test patterns to the device out of production builds.
 
 Request limits are compile-time constants in `src/constants.rs` (§6.3), not options: they follow from the display size, not from the deployment.
 
@@ -310,11 +326,11 @@ The parser uses std only. Unknown options, duplicated options, missing or out-of
 |---|---|
 | `rustix` (`termios`, `fs`, `event`) | raw tty setup, `tcdrain`, `TIOCEXCL`, `poll` for hang-up detection |
 | `hyper` 1 (`http1`, `server`), `hyper-util` (`tokio`), `http-body-util` | HTTP/1.1 server: keep-alive, head size limit and timeouts, body limit |
-| `tokio` (`rt-multi-thread`, `net`, `sync`, `time`) | runtime with 2 worker threads, TCP accept, connection semaphore, `watch` channel for the flush log, timeouts |
+| `tokio` (`rt-multi-thread`, `net`, `signal`, `sync`, `time`) | runtime with 2 worker threads, TCP accept, connection semaphore, `watch` channel for the flush log, timeouts, `SIGTERM`/`SIGINT` (§4.6) |
 | `image`, features `png` and `jpeg` only | decoding |
 | `serde`, `serde_json` | JSON bodies |
 
-`Cargo.lock` lists 55 packages, `lcdd` included.
+`Cargo.lock` lists 56 packages, `lcdd` included.
 
 **Network side.** The daemon is reachable from the LAN (unit in `contrib/`), so the HTTP layer has to bound what a client can hold: the size of the request head, the time to send it, the time to send the body, the memory a body may allocate, and the number of connections. A thread-per-connection server ties one thread to every open or idle connection, so the thread count follows the clients. A thread-based server without these limits was rejected: `tiny_http` 0.12 reads request heads without a size limit and without a timeout, starts a thread per connection, and allocates a buffer of the full announced `Content-Length` before reading. Each of these lets a single client exhaust memory or threads. With hyper on tokio every limit is a server setting (§6.2, §6.3), an idle connection is a task without a thread, and the daemon runs with a fixed number of threads (§8).
 
@@ -343,7 +359,7 @@ Measured with Rust 1.97 on x86_64 (decode = median time of `POST /image?wait=0` 
 | + `panic = "abort"` | 1 007 656 B | 450 792 B | 2.00 ms |
 | `opt-level = "z"` instead of `"s"`, with `panic = "abort"` | 1 032 280 B | 445 952 B | 2.30 ms |
 
-- The table was measured on an earlier code base (thread-based HTTP server, bench and probe built in); it compares the profiles, not the current sizes. Current default build: `lcdd` 1 175 464 B (1 209 608 B with `--features hw-tests`), `lcdd-mcp` 479 832 B.
+- The table was measured on an earlier code base (thread-based HTTP server, bench and probe built in); it compares the profiles, not the current sizes. Current default build: `lcdd` 1 220 904 B (1 254 488 B with `--features hw-tests`), `lcdd-mcp` 479 160 B.
 - The slower decode is negligible next to the serial transfer (1.25 s for a full frame).
 - `opt-level = "z"` makes `lcdd` larger and slower than `"s"`.
 - `panic = "abort"` is not used: a panic would end the whole process, and the display content would be lost on the restart by systemd. With unwinding, a panic in an HTTP handler ends only its tokio task: that request fails with `500` and the runtime keeps serving (§6.2). A panic in the serial worker ends the process with exit code 1, because without the worker no request could complete; systemd then restarts the daemon.
@@ -656,15 +672,16 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/serial.rs` | tty open/configure, write, drain, read with timeout, hang-up check | done |
 | `src/fb.rs` | framebuffer, alpha compositing | done, tests |
 | `src/diff.rs` | diff → rectangles | done, tests (incl. randomized coverage test) |
-| `src/worker.rs` | shared state, flush log, serial worker, power sequencing, reconnect | done, tests (flush log) |
+| `src/worker.rs` | shared state, flush log, serial worker, power sequencing, reconnect, stop | done, tests (flush log, stop) |
+| `src/signal.rs` | `SIGTERM`/`SIGINT` as a future (§4.6) | done, e2e-tested |
 | `src/service.rs` | async service layer (`Service`), waiting for flushes, decoding and encoding off the runtime threads, types shared with the MCP bridge, color and image-format parsing | done, tests |
-| `src/http.rs` | tokio runtime, accept loop and connection limit, hyper server settings, REST routes, body limits, validation, Origin/Host checks | done, tests |
+| `src/http.rs` | tokio runtime and its shutdown, accept loop and connection limit, hyper server settings, REST routes, body limits, validation, Origin/Host checks | done, tests |
 | `src/mcp.rs` | MCP dispatcher, trait `Lcd`, tool definitions (used by `lcdd-mcp`) | done, tests (mock `Lcd`) |
 | `src/client.rs` | `HttpLcd`: `Lcd` over the REST API, minimal HTTP/1.1 client | done, tests |
 | `src/base64.rs` | base64 encode/decode for MCP image data | done, tests (RFC 4648 vectors) |
 | `src/bench.rs` | benchmark (feature `hw-tests`) | done |
 | `src/probe.rs` | interactive hardware checks (feature `hw-tests`) | done |
-| `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp` | done |
+| `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp` and the stop (`--on-exit`) | done |
 | `contrib/man/lcdd.8`, `contrib/man/lcdd-mcp.1` | man pages (man(7) macros) | done, `mandoc -T lint`; options and version checked by `cargo test` |
 | `contrib/bash-completion/lcdd`, `contrib/bash-completion/lcdd-mcp` | bash completions (need the `bash-completion` package) | done, `tests/completion.sh`; options checked by `cargo test` |
 | `tests/completion.sh` | test of the bash completions without a terminal | done |
