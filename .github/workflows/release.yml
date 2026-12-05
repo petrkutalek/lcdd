@@ -1,6 +1,6 @@
 # Builds static Linux binaries for every pushed version tag (v1.2.3) and publishes
 # them as a GitHub release, with the matching CHANGELOG.md section as release notes.
-name: release
+name: Release
 
 on:
   push:
