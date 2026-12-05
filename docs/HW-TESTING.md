@@ -373,11 +373,69 @@ journalctl -k -b | grep -i 'audit.*syscall='
 sudo systemctl revert lcdd
 ```
 
-### 8.12 What to report
+### 8.12 Image retention
+
+A static image left on an IPS panel can leave a faint ghost that fades after the image changes (temporary image retention). This test produces it on purpose, makes it visible and clears it again. It takes 15–30 min with the pattern on the screen, plus the time to clear the ghost.
+
+`assets/retention/` holds two full-screen 320×480 checkerboards with 40 px squares (8 × 12), pure black `000000` and white `ffffff`:
+
+| File | Top-left square |
+|---|---|
+| `checker_40px_320x480.png` | white |
+| `checker_40px_inverted_320x480.png` | black |
+
+Each is the other with black and white swapped.
+
+1. Set the brightness used in practice, for example the 30 of the unit, or 100 for the strongest effect. Note the value.
+
+   ```bash
+   curl -s -H 'Content-Type: application/json' -d '{"level": 100}' http://127.0.0.1:8523/brightness
+   ```
+
+2. Show the checkerboard and leave it for 15–30 min. Note the time. Nothing else may draw on the display in the meantime (stop `tools/lcd_clock.py` and other clients).
+
+   ```bash
+   curl -s --data-binary @assets/retention/checker_40px_320x480.png -H 'Content-Type: image/png' 'http://127.0.0.1:8523/image?x=0&y=0&w=320&h=480'
+   ```
+
+3. Detection: fill the whole display with 50 % gray and look at it at once, straight on and at an angle, in a dim room.
+
+   ```bash
+   curl -s -H 'Content-Type: application/json' -d '{"x":0,"y":0,"w":320,"h":480,"color":"808080"}' http://127.0.0.1:8523/fill
+   ```
+
+   Expected without retention: a uniform gray. Retention shows as a faint checkerboard in the gray. Note whether it is visible, whether the former white or black squares look lighter, and how long it takes to fade by itself (look again every minute or two).
+
+4. Control: repeat steps 2 and 3 with `checker_40px_inverted_320x480.png`. A ghost caused by retention follows the last pattern, so its squares swap places. A pattern that stays in the same place in both runs is non-uniformity of the panel or the backlight, not retention; compare with `16_gray50` from §8.9 before the test.
+
+5. Clearing: fill the display with black and white in turn. `tools/retention_exercise.sh` does that through `/fill`, by default every 2 s for 30 min:
+
+   ```bash
+   tools/retention_exercise.sh
+   ```
+
+   ```bash
+   tools/retention_exercise.sh -u http://192.168.1.10:8523 -p 5 -d 10
+   ```
+
+   | Option | Default | Meaning |
+   |---|---|---|
+   | `-u URL` | `http://127.0.0.1:8523` | daemon address |
+   | `-p SECONDS` | `2` | time each color is shown |
+   | `-d MINUTES` | `30` | total duration; `0` runs until Ctrl-C |
+
+   Every fill changes all pixels and is a full redraw, about 1.25 s on the serial line, so a period below that has no effect. A failed request (daemon down, display unplugged: `503`) is reported and the script goes on. It prints the elapsed time every 30 cycles and a summary at the end or on Ctrl-C. It needs only `bash` and `curl`.
+
+6. Check again with the 50 % gray fill from step 3. If a ghost remains, run step 5 again and note the total time until the gray is uniform.
+
+Record: the brightness, the time the checkerboard was on, whether and how strongly the ghost was visible, the result of the control, and the time until it was gone (by itself, and with the script).
+
+### 8.13 What to report
 
 - The daemon log.
 - The JSON responses with `bytes` and `ms` from §8.2 and §8.3.
 - For the animation (§8.10): the summary lines of `--mode full` and `--mode refresh`.
 - For the test patterns (§8.9): faults per pattern, the gamma read from `05_gamma`, and the smallest readable text size from `10_text`.
 - For the sandbox (§8.11): the `systemctl status` output and any log line with `os error 1`.
+- For image retention (§8.12): brightness, time with the checkerboard, visibility of the ghost in the gray fill, the control with the inverted checkerboard, and the time until the ghost was gone.
 - Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).
