@@ -288,9 +288,24 @@ for f in assets/testpat_rgb565/*.png; do echo "$f"; curl -s -o /dev/null --data-
 | `10_text` | text from 8 to 24 px, white on black and black on white | gives the smallest readable label size for clients |
 | `11_black` … `16_gray50` | uniform fields | dead or stuck pixels, uneven backlight; `11_black` at brightness 100 in a dark room shows backlight bleed |
 
-### 8.10 What to report
+### 8.10 Animation: only changed areas are sent
+
+`tools/anim.py` moves a ball over a static background and sends every frame as a full 320×480 PNG. The daemon compares it with what the panel shows and sends only the changed areas.
+
+```bash
+uv run tools/anim.py
+```
+
+```bash
+uv run tools/anim.py --mode refresh --frames 10
+```
+
+Expected with the default `--mode full` (ball radius 20 px, 6 px per frame): about 2 rectangles and 4.4 kB per frame, which is 1.4 % of a full frame, and roughly 20 ms of transfer instead of 1250 ms. The ball moves smoothly, and the background never flickers. With `--mode refresh` every frame is a full redraw (about 1.25 s each), drawn visibly from top to bottom. `--mode rect` sends only the rectangle around the ball and should give the same byte counts as `full`.
+
+### 8.11 What to report
 
 - The daemon log.
 - The JSON responses with `bytes` and `ms` from §8.2 and §8.3.
+- For the animation (§8.10): the summary lines of `--mode full` and `--mode refresh`.
 - For the test patterns (§8.9): faults per pattern, the gamma read from `05_gamma`, and the smallest readable text size from `10_text`.
 - Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).
