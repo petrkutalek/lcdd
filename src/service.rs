@@ -20,6 +20,7 @@ use crate::worker::{FlushReport, Power, Shared, State, Stats};
 /// Upper bound for decoder allocations; a 320x480 RGBA image needs 600 KiB.
 const MAX_DECODE_ALLOC: u64 = 16 * 1024 * 1024;
 
+/// Error of a display operation, with the HTTP status it maps to.
 #[derive(Debug, PartialEq)]
 pub enum Error {
     /// Invalid parameters (HTTP 400).
@@ -44,6 +45,9 @@ impl std::fmt::Display for Error {
     }
 }
 
+impl std::error::Error for Error {}
+
+/// Response of `GET /status` and of the power and brightness operations.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Status {
     pub connected: bool,
@@ -56,6 +60,7 @@ pub struct Status {
     pub stats: Stats,
 }
 
+/// Response of the drawing operations.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DrawResult {
     pub flushed: bool,
@@ -63,6 +68,7 @@ pub struct DrawResult {
     pub flush: Option<FlushReport>,
 }
 
+/// The display operations, on the state shared with the serial worker.
 pub struct Service {
     shared: Arc<Shared>,
 }
@@ -72,11 +78,12 @@ impl Service {
         Service { shared }
     }
 
+    /// Current state; does not wait for the device.
     pub fn status(&self) -> Status {
         let st = self.shared.lock();
         Status {
             connected: st.connected,
-            sub_revision: st.sub_revision.map(str::to_string),
+            sub_revision: st.sub_revision.map(str::to_owned),
             width: DISPLAY.0,
             height: DISPLAY.1,
             orientation: match ORIENTATION {
@@ -85,7 +92,7 @@ impl Service {
                 Orientation::Landscape => "landscape",
                 Orientation::ReverseLandscape => "reverse-landscape",
             }
-            .to_string(),
+            .to_owned(),
             power: st.power,
             brightness: st.brightness,
             stats: st.stats.clone(),

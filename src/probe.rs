@@ -22,6 +22,7 @@ const BLACK: u16 = proto::rgb565(0, 0, 0);
 const GREEN: u16 = proto::rgb565(0, 255, 0);
 const YELLOW: u16 = proto::rgb565(255, 255, 0);
 
+/// Runs the interactive checks on `device`; questions and the summary go to standard output.
 pub fn run(device: &Path, brightness: u8) -> io::Result<()> {
     let mut port = Port::open(device)?;
     let stdin = io::stdin();
@@ -99,7 +100,11 @@ pub fn run(device: &Path, brightness: u8) -> io::Result<()> {
     port.drain()?;
     answers.push((
         "header+payload in one write",
-        ask(&mut input, "Step 5: GREEN frame, header and payload in one write. Is the display [g]reen, [y]ellow (unchanged) or [o]ther?")?,
+        ask(
+            &mut input,
+            "Step 5: GREEN frame, header and payload in one write. \
+             Is the display [g]reen, [y]ellow (unchanged) or [o]ther?",
+        )?,
     ));
 
     // restore: black screen (may not work if step 5 confused the device; replug then)
@@ -119,5 +124,5 @@ fn ask(input: &mut impl BufRead, question: &str) -> io::Result<String> {
     io::stdout().flush()?;
     let mut line = String::new();
     input.read_line(&mut line)?;
-    Ok(line.trim().to_string())
+    Ok(line.trim().to_owned())
 }

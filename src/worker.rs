@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,9 +17,10 @@ use crate::constants::{
 };
 use crate::diff::diff;
 use crate::fb::Framebuffer;
-use crate::proto::{self, Rect};
+use crate::proto::{self, HEADER_LEN, Rect};
 use crate::serial::Port;
 
+/// Requested power state of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Power {
@@ -29,6 +30,7 @@ pub enum Power {
     OffUntilImage,
 }
 
+/// What one flush sent to the device.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct FlushReport {
     pub rects: usize,
@@ -37,6 +39,7 @@ pub struct FlushReport {
     pub ms: u64,
 }
 
+/// Counters since the daemon started.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stats {
     pub flushes: u64,
@@ -63,6 +66,7 @@ pub enum Lifecycle {
     Stopped,
 }
 
+/// State shared by the service layer and the serial worker, behind `Shared::lock`.
 pub struct State {
     /// Content clients want on the display.
     pub desired: Framebuffer,
@@ -120,6 +124,7 @@ pub struct FlushLog {
 }
 
 impl FlushLog {
+    /// Highest generation handed to the device.
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -144,6 +149,7 @@ impl FlushLog {
     }
 }
 
+/// The state with the means to wake the worker and to wait for flushes.
 pub struct Shared {
     state: Mutex<State>,
     /// Wakes the worker when there is new work.
@@ -160,7 +166,7 @@ impl Shared {
     /// Locks the state. A panic in another thread does not make the state unusable:
     /// every update is complete before the lock is released.
     pub fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Wakes the worker after a change of the state.
@@ -186,7 +192,7 @@ impl Shared {
         let (st, _) = self
             .cv
             .wait_timeout_while(st, timeout, |st| st.lifecycle != Lifecycle::Stopped)
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         st.lifecycle == Lifecycle::Stopped
     }
 
@@ -256,13 +262,13 @@ impl Worker {
             let _ = shared
                 .cv
                 .wait_timeout_while(st, POLL_INTERVAL, |st| st.lifecycle == Lifecycle::Running)
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(PoisonError::into_inner);
             return true;
         }
 
         let mut st = shared.lock();
         while !self.has_work(&st) {
-            let (guard, timeout) = shared.cv.wait_timeout(st, POLL_INTERVAL).unwrap_or_else(|e| e.into_inner());
+            let (guard, timeout) = shared.cv.wait_timeout(st, POLL_INTERVAL).unwrap_or_else(PoisonError::into_inner);
             st = guard;
             if timeout.timed_out() && !self.has_work(&st) {
                 drop(st);
@@ -401,7 +407,7 @@ impl Worker {
             port.write_all(&proto::screen_off())?;
             self.applied_on = Some(false);
             commands += 1;
-            bytes += 6;
+            bytes += HEADER_LEN;
         }
         let mut payload = Vec::new();
         for (r, px) in pieces {
@@ -414,7 +420,7 @@ impl Worker {
             port.write_all(&r.bitmap_header())?;
             port.write_chunked(&payload, BITMAP_CHUNK)?;
             commands += 1;
-            bytes += 6 + payload.len();
+            bytes += HEADER_LEN + payload.len();
         }
         port.drain()?;
 
@@ -422,14 +428,14 @@ impl Worker {
             port.write_all(&proto::screen_on())?;
             self.applied_on = Some(true);
             commands += 1;
-            bytes += 6;
+            bytes += HEADER_LEN;
         }
         if want_on && self.applied_brightness != Some(brightness) {
             // the level is validated before it reaches the state
             port.write_all(&proto::brightness(brightness).expect("brightness 0..100"))?;
             self.applied_brightness = Some(brightness);
             commands += 1;
-            bytes += 6;
+            bytes += HEADER_LEN;
         }
         port.drain()?;
         Ok((commands, bytes))
@@ -491,10 +497,10 @@ impl Worker {
 /// SCREEN_OFF comes last: other commands sent after it switch the backlight on again.
 fn init(port: &mut Port) -> std::io::Result<Option<&'static str>> {
     port.write_all(&proto::hello())?;
-    let mut reply = [0u8; 6];
+    let mut reply = [0u8; HEADER_LEN];
     let n = port.read_timeout(&mut reply)?;
     port.flush_input()?;
-    let sub_revision = (n == 6 && reply == proto::HELLO_USBMONITOR_3_5).then_some("USBMONITOR_3_5");
+    let sub_revision = proto::sub_revision(&reply[..n]);
 
     port.write_all(&proto::set_orientation(ORIENTATION))?;
     port.write_all(&proto::screen_off())?;

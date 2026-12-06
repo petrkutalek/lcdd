@@ -5,8 +5,8 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-use serde::Deserialize;
-use serde_json::json;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
 use crate::mcp::Lcd;
 use crate::service::{DrawResult, Error, Status, sniff};
@@ -17,6 +17,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(15);
 /// Largest accepted response (a 320x480 PNG screenshot is below 1 MiB).
 const MAX_RESPONSE: u64 = 16 * 1024 * 1024;
 
+/// Client of the daemon at `addr`.
 pub struct HttpLcd {
     addr: SocketAddr,
 }
@@ -32,11 +33,12 @@ impl HttpLcd {
         s.set_read_timeout(Some(IO_TIMEOUT)).map_err(unavailable)?;
         s.set_write_timeout(Some(IO_TIMEOUT)).map_err(unavailable)?;
 
-        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n", self.addr);
-        if let Some(ct) = content_type {
-            head.push_str(&format!("Content-Type: {ct}\r\n"));
-        }
-        head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+        let content_type = content_type.map(|ct| format!("Content-Type: {ct}\r\n")).unwrap_or_default();
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n{content_type}Content-Length: {}\r\n\r\n",
+            self.addr,
+            body.len()
+        );
         s.write_all(head.as_bytes()).map_err(unavailable)?;
         s.write_all(body).map_err(unavailable)?;
 
@@ -46,9 +48,9 @@ impl HttpLcd {
         if code == 200 || code == 202 {
             return Ok(body);
         }
-        let msg = serde_json::from_slice::<serde_json::Value>(&body)
+        let msg = serde_json::from_slice::<Value>(&body)
             .ok()
-            .and_then(|v| v["error"].as_str().map(str::to_string))
+            .and_then(|v| v["error"].as_str().map(str::to_owned))
             .unwrap_or_else(|| format!("HTTP {code}"));
         Err(match code {
             400 => Error::BadRequest(msg),
@@ -59,20 +61,20 @@ impl HttpLcd {
         })
     }
 
-    fn json<T: for<'de> Deserialize<'de>>(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<serde_json::Value>,
-    ) -> Result<T, Error> {
-        let data = match &body {
-            Some(b) => serde_json::to_vec(b).expect("JSON serialization"),
-            None => Vec::new(),
+    /// Sends `body` as JSON, if any, and decodes the JSON response.
+    fn json<T: DeserializeOwned>(&self, method: &str, path: &str, body: Option<&Value>) -> Result<T, Error> {
+        let (content_type, data) = match body {
+            // serializing a `Value` cannot fail
+            Some(b) => (Some("application/json"), serde_json::to_vec(b).expect("JSON serialization")),
+            None => (None, Vec::new()),
         };
-        let ct = body.as_ref().map(|_| "application/json");
-        let resp = self.request(method, path, ct, &data)?;
-        serde_json::from_slice(&resp).map_err(|e| Error::Unavailable(format!("unexpected response: {e}")))
+        decode(&self.request(method, path, content_type, &data)?)
     }
+}
+
+/// Decodes a JSON response of the daemon.
+fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(body).map_err(|e| Error::Unavailable(format!("unexpected response: {e}")))
 }
 
 fn wait_q(wait: bool) -> &'static str {
@@ -84,10 +86,10 @@ impl Lcd for HttpLcd {
         self.json("GET", "/status", None)
     }
     fn set_power(&self, on: bool) -> Result<Status, Error> {
-        self.json("POST", "/power", Some(json!({ "on": on })))
+        self.json("POST", "/power", Some(&json!({ "on": on })))
     }
     fn set_brightness(&self, level: u8) -> Result<Status, Error> {
-        self.json("POST", "/brightness", Some(json!({ "level": level })))
+        self.json("POST", "/brightness", Some(&json!({ "level": level })))
     }
     fn draw_image(&self, x: u16, y: u16, w: u16, h: u16, data: &[u8], wait: bool) -> Result<DrawResult, Error> {
         let ct = match sniff(data) {
@@ -96,13 +98,12 @@ impl Lcd for HttpLcd {
             None => return Err(Error::UnsupportedMedia("data is neither PNG nor JPEG".into())),
         };
         let path = format!("/image?x={x}&y={y}&w={w}&h={h}&wait={}", wait_q(wait));
-        let resp = self.request("POST", &path, Some(ct), data)?;
-        serde_json::from_slice(&resp).map_err(|e| Error::Unavailable(format!("unexpected response: {e}")))
+        decode(&self.request("POST", &path, Some(ct), data)?)
     }
     fn fill_rect(&self, x: u16, y: u16, w: u16, h: u16, rgb: (u8, u8, u8), wait: bool) -> Result<DrawResult, Error> {
         let color = format!("{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2);
         let path = format!("/fill?wait={}", wait_q(wait));
-        self.json("POST", &path, Some(json!({ "x": x, "y": y, "w": w, "h": h, "color": color })))
+        self.json("POST", &path, Some(&json!({ "x": x, "y": y, "w": w, "h": h, "color": color })))
     }
     fn refresh(&self, wait: bool) -> Result<DrawResult, Error> {
         self.json("POST", &format!("/refresh?wait={}", wait_q(wait)), None)

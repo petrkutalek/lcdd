@@ -8,7 +8,7 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::proto::{self, Orientation, Rect};
+use crate::proto::{self, HEADER_LEN, Orientation, Rect};
 use crate::serial::Port;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,7 @@ struct Sample {
     secs_per_op: f64,
 }
 
+/// Runs the benchmark on `device` and prints the results to standard output.
 pub fn run(device: &Path, brightness: u8) -> io::Result<()> {
     let mut port = Port::open(device)?;
 
@@ -141,7 +142,7 @@ fn run_case(port: &mut Port, o: Orientation, case: &Case, mode: Mode, seed: usiz
                 let payload = &payloads[(i / (cols * rows)) % 2];
                 port.write_all(&rect.bitmap_header())?;
                 port.write_chunked(payload, chunk)?;
-                bytes += 6 + payload.len();
+                bytes += HEADER_LEN + payload.len();
             }
             Mode::Combined => {
                 port.write_all(combined)?;
@@ -188,11 +189,11 @@ fn report_fit(mode: Mode, s: &[Sample]) {
 pub(crate) fn hello(port: &mut Port) -> io::Result<()> {
     port.write_all(&proto::hello())?;
     let t0 = Instant::now();
-    let mut reply = [0u8; 6];
+    let mut reply = [0u8; HEADER_LEN];
     let n = port.read_timeout(&mut reply)?;
     let hello_ms = t0.elapsed().as_secs_f64() * 1e3;
     port.flush_input()?;
-    let ident = if reply[..n] == proto::HELLO_USBMONITOR_3_5 { "USBMONITOR_3_5" } else { "unknown" };
+    let ident = proto::sub_revision(&reply[..n]).unwrap_or("unknown");
     println!("HELLO reply: {} ({n} B, {hello_ms:.1} ms) -> {ident}", hex(&reply[..n]));
     Ok(())
 }

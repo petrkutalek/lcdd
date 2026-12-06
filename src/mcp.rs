@@ -2,7 +2,8 @@
 //! messages -> `Lcd` calls. Stateless: tools only, no sessions, no server-initiated
 //! messages. The daemon itself contains no MCP code.
 
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::base64;
@@ -107,14 +108,23 @@ fn rect_props() -> Value {
     json!({
         "x": { "type": "integer", "minimum": 0, "maximum": w - 1, "description": "left edge, pixels" },
         "y": { "type": "integer", "minimum": 0, "maximum": h - 1, "description": "top edge, pixels" },
-        "w": { "type": "integer", "minimum": 1, "maximum": w, "description": "width, pixels; x + w <= display width" },
-        "h": { "type": "integer", "minimum": 1, "maximum": h, "description": "height, pixels; y + h <= display height" },
+        "w": {
+            "type": "integer", "minimum": 1, "maximum": w,
+            "description": "width, pixels; x + w <= display width",
+        },
+        "h": {
+            "type": "integer", "minimum": 1, "maximum": h,
+            "description": "height, pixels; y + h <= display height",
+        },
     })
 }
 
 fn wait_prop() -> Value {
-    json!({ "type": "boolean", "default": true,
-            "description": "wait until the data has been sent to the device (default true)" })
+    json!({
+        "type": "boolean",
+        "default": true,
+        "description": "wait until the data has been sent to the device (default true)",
+    })
 }
 
 fn object_schema(props: Value, required: &[&str]) -> Value {
@@ -122,64 +132,78 @@ fn object_schema(props: Value, required: &[&str]) -> Value {
 }
 
 fn tool_definitions() -> Value {
+    let (w, h) = DISPLAY;
+    let read_only = json!({ "readOnlyHint": true });
+    let setting = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true });
+    let drawing = json!({ "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true });
+
     let mut image_props = rect_props();
-    image_props["data"] = json!({ "type": "string", "contentEncoding": "base64",
-                                  "description": "PNG or JPEG file, base64-encoded; exactly w x h pixels" });
+    image_props["data"] = json!({
+        "type": "string",
+        "contentEncoding": "base64",
+        "description": "PNG or JPEG file, base64-encoded; exactly w x h pixels",
+    });
     image_props["wait"] = wait_prop();
     let mut fill_props = rect_props();
     fill_props["color"] = json!({ "type": "string", "pattern": "^[0-9A-Fa-f]{6}$", "description": "RRGGBB" });
     fill_props["wait"] = wait_prop();
+    let level_props = json!({ "level": { "type": "integer", "minimum": 0, "maximum": 100 } });
 
     json!([
         {
             "name": "get_status",
             "title": "Display status",
-            "description": "Display state: connected, power (on / off / off-until-image), brightness, size, orientation, transfer statistics.",
+            "description": "Display state: connected, power (on / off / off-until-image), brightness, size, \
+                            orientation, transfer statistics.",
             "inputSchema": object_schema(json!({}), &[]),
-            "annotations": { "readOnlyHint": true },
+            "annotations": read_only,
         },
         {
             "name": "get_screenshot",
             "title": "Display content",
             "description": "Current display content (what the daemon holds for the display) as a PNG image.",
             "inputSchema": object_schema(json!({}), &[]),
-            "annotations": { "readOnlyHint": true },
+            "annotations": read_only,
         },
         {
             "name": "set_power",
             "title": "Display on/off",
-            "description": "Switch the display on or off. Drawing still works while off; the content appears when switched on.",
+            "description": "Switch the display on or off. Drawing still works while off; \
+                            the content appears when switched on.",
             "inputSchema": object_schema(json!({ "on": { "type": "boolean" } }), &["on"]),
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
+            "annotations": setting,
         },
         {
             "name": "set_brightness",
             "title": "Display brightness",
             "description": "Set the backlight brightness in percent. 0 is dark.",
-            "inputSchema": object_schema(json!({ "level": { "type": "integer", "minimum": 0, "maximum": 100 } }), &["level"]),
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": object_schema(level_props, &["level"]),
+            "annotations": setting,
         },
         {
             "name": "draw_image",
             "title": "Draw image",
-            "description": format!("Draw a PNG or JPEG image into the rectangle x, y, w, h of the {}x{} display. \
-    The image must be exactly w x h pixels (no scaling); transparent PNG pixels keep the existing content.", DISPLAY.0, DISPLAY.1),
+            "description": format!(
+                "Draw a PNG or JPEG image into the rectangle x, y, w, h of the {w}x{h} display. \
+                 The image must be exactly w x h pixels (no scaling); \
+                 transparent PNG pixels keep the existing content."
+            ),
             "inputSchema": object_schema(image_props, &["x", "y", "w", "h", "data"]),
-            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true },
+            "annotations": drawing,
         },
         {
             "name": "fill_rect",
             "title": "Fill rectangle",
-            "description": format!("Fill the rectangle x, y, w, h of the {}x{} display with one color.", DISPLAY.0, DISPLAY.1),
+            "description": format!("Fill the rectangle x, y, w, h of the {w}x{h} display with one color."),
             "inputSchema": object_schema(fill_props, &["x", "y", "w", "h", "color"]),
-            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true },
+            "annotations": drawing,
         },
         {
             "name": "refresh",
             "title": "Redraw display",
             "description": "Send the whole content to the device again (takes about 1.25 s).",
             "inputSchema": object_schema(json!({ "wait": wait_prop() }), &[]),
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
+            "annotations": setting,
         },
     ])
 }
@@ -236,7 +260,7 @@ struct RefreshArgs {
 }
 
 fn tools_call(lcd: &dyn Lcd, params: &Value) -> Result<Value, (i64, String)> {
-    let name = params["name"].as_str().ok_or((INVALID_PARAMS, "missing tool name".to_string()))?;
+    let name = params["name"].as_str().ok_or((INVALID_PARAMS, "missing tool name".to_owned()))?;
     let args = match params.get("arguments") {
         None | Some(Value::Null) => json!({}),
         Some(a) => a.clone(),
@@ -268,11 +292,11 @@ fn tools_call(lcd: &dyn Lcd, params: &Value) -> Result<Value, (i64, String)> {
     })
 }
 
-fn parse<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, String> {
+fn parse<T: DeserializeOwned>(args: Value) -> Result<T, String> {
     serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))
 }
 
-fn as_text<T: serde::Serialize>(r: Result<T, Error>) -> Result<Value, String> {
+fn as_text<T: Serialize>(r: Result<T, Error>) -> Result<Value, String> {
     let v = r.map_err(|e| e.to_string())?;
     // serializing our own plain structs cannot fail
     let text = serde_json::to_string(&v).expect("JSON serialization");
@@ -362,9 +386,9 @@ mod tests {
     fn initialize_negotiates_version() {
         let m = Mock::default();
         for (asked, got) in [("2025-06-18", "2025-06-18"), ("2025-03-26", "2025-03-26"), ("2099-01-01", "2025-11-25")] {
-            let r = call(&m, json!({"jsonrpc":"2.0","id":"a","method":"initialize",
-                                    "params":{"protocolVersion":asked,"capabilities":{},"clientInfo":{"name":"t","version":"1"}}}))
-                .unwrap();
+            let params =
+                json!({"protocolVersion": asked, "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}});
+            let r = call(&m, json!({"jsonrpc": "2.0", "id": "a", "method": "initialize", "params": params})).unwrap();
             assert_eq!(r["id"], "a");
             assert_eq!(r["result"]["protocolVersion"], got);
             assert!(r["result"]["capabilities"]["tools"].is_object());

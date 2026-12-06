@@ -45,6 +45,7 @@ pub enum OnExit {
     Keep,
 }
 
+/// Arguments of the daemon.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DaemonArgs {
     pub device: PathBuf,
@@ -62,6 +63,7 @@ pub struct ToolArgs {
     pub brightness: u8,
 }
 
+/// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Daemon(DaemonArgs),
@@ -78,6 +80,7 @@ enum Sub {
     Probe,
 }
 
+/// Parses the arguments after the program name. The error is a message for the user.
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
     let mut it = args.into_iter().peekable();
     let sub = match it.peek().map(String::as_str) {
@@ -105,7 +108,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             "--listen" if daemon => {
                 let v = value(&mut it, &arg)?;
                 let addr = v.parse().map_err(|_| format!("--listen: invalid address '{v}'"))?;
-                set(&mut listen, &arg, addr)?
+                set(&mut listen, &arg, addr)?;
             }
             "--background" if daemon => set(&mut background, &arg, parse_color(&value(&mut it, &arg)?)?)?,
             "--initial-power" if daemon => {
@@ -117,7 +120,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                     "splash" => InitialPower::Splash,
                     _ => return Err(format!("--initial-power: expected off|on|first-image|splash, got '{v}'")),
                 };
-                set(&mut initial_power, &arg, mode)?
+                set(&mut initial_power, &arg, mode)?;
             }
             "--on-exit" if daemon => {
                 let v = value(&mut it, &arg)?;
@@ -126,7 +129,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                     "keep" => OnExit::Keep,
                     _ => return Err(format!("--on-exit: expected off|keep, got '{v}'")),
                 };
-                set(&mut on_exit, &arg, mode)?
+                set(&mut on_exit, &arg, mode)?;
             }
             s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
             _ => {
@@ -178,7 +181,7 @@ mod tests {
     use super::*;
 
     fn p(args: &[&str]) -> Result<Command, String> {
-        parse(args.iter().map(|s| s.to_string()))
+        parse(args.iter().map(|&s| s.to_owned()))
     }
 
     #[test]

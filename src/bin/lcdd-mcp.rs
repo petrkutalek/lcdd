@@ -17,6 +17,7 @@ options:
   --daemon ADDR:PORT     lcdd REST API address            (default 127.0.0.1:8523)
   --help                 show this help
   --version              show the version";
+
 /// Longest accepted input line: a full-screen PNG in base64 fits well below this.
 const MAX_LINE: u64 = 8 * 1024 * 1024;
 
