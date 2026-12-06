@@ -35,7 +35,9 @@ impl Port {
 
         let mut t = tcgetattr(&file)?;
         t.make_raw();
-        t.control_modes |= ControlModes::CLOCAL | ControlModes::CREAD | ControlModes::CRTSCTS;
+        t.control_modes |= ControlModes::CLOCAL | ControlModes::CREAD;
+        // no hardware flow control; cleared explicitly, a previous user of the tty may have set it
+        t.control_modes -= ControlModes::CRTSCTS;
         t.set_speed(BAUD)?;
         // read() returns after at least 1 byte or after the timeout
         t.special_codes[SpecialCodeIndex::VMIN] = 0;

@@ -43,7 +43,7 @@
 | Panel | 320×480 IPS, RGB565 |
 | Interface | USB CDC ACM (`/dev/ttyACM*`), VID `0x1a86`, PID `0x5722`, serial `USB35INCHIPSV2` |
 | Identification | HELLO reply `01 01 01 01 01 01`, i.e. sub-revision `USBMONITOR_3_5` |
-| Line settings | 115200 Bd, 8N1, RTS/CTS (as in the Python implementation) |
+| Line settings | 115200 Bd, 8N1, no hardware flow control |
 
 With CDC ACM the baud rate set on the host does not limit throughput: data travels as USB bulk transfers. The real throughput is limited by the device firmware and is measured with `lcdd bench`.
 
