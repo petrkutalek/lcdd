@@ -212,6 +212,20 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "431": { $ref: "#/components/responses/HeadTooLarge" }
         "503": { $ref: "#/components/responses/Timeout" }
+  /reset:
+    post:
+      operationId: reset
+      summary: Restart the device (RESET); after it enumerates again the daemon reconnects and redraws everything.
+      description: With wait=1 the response comes after the redraw, or 503 after 15 s. Nothing is sent while the device is disconnected.
+      parameters:
+        - { $ref: "#/components/parameters/Wait" }
+      responses:
+        "200": { $ref: "#/components/responses/Drawn" }
+        "202": { $ref: "#/components/responses/Accepted" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "431": { $ref: "#/components/responses/HeadTooLarge" }
+        "503": { $ref: "#/components/responses/Timeout" }
 components:
   parameters:
     X:
@@ -279,6 +293,7 @@ components:
         commands: { type: integer, minimum: 0 }
         bytes: { type: integer, minimum: 0 }
         connects: { type: integer, minimum: 0 }
+        resets: { type: integer, minimum: 0, description: "RESET commands sent (POST /reset)" }
         last_flush: { $ref: "#/components/schemas/FlushReport" }
     Status:
       type: object

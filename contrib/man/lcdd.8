@@ -174,13 +174,15 @@ POST	/brightness	{"level": 0..100}
 POST	/image?x=&y=&w=&h=	draw a PNG or JPEG body
 POST	/fill	{"x","y","w","h","color":"RRGGBB"}
 POST	/refresh	force a full redraw
+POST	/reset	restart the device, then redraw
 GET	/framebuffer	current content as PNG
 .TE
 .PP
 Drawing requests
 .RB ( /image ,
 .BR /fill ,
-.BR /refresh )
+.BR /refresh ,
+.BR /reset )
 return once the data has been handed to the device (status 200), or at once
 with the query parameter
 .B wait=0

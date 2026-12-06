@@ -26,7 +26,7 @@
 | Default listen address | `127.0.0.1:8523` |
 | Concurrency model | HTTP on `hyper` 1 over a small `tokio` runtime; the serial port in its own std thread (rationale in §9) |
 | Orientation | compile-time constant **portrait** (measured: same throughput as landscape, §10.2) |
-| Write mode | header in its **own `write()`**, payload in chunks of `width·8` bytes, as in Python. Combined writes are not drawn by the device (§10.3) |
+| Write mode | header in its **own `write()`**, payload in chunks of `width·8` bytes (a multiple of 64 B), as in Python. Combined writes are not drawn by the device (§10.3) |
 | Per-command overhead `C` | compile-time constant **32 B** (measured ≈ 27 B incl. header with split writes, §10.2) |
 | `wait` timeout | **5 s** (full frame takes 1.25 s) |
 | Rectangle outside the display | `400` |
@@ -70,6 +70,7 @@ Coordinates are logical, i.e. relative to the current orientation. `ex` and `ey`
 | SCREEN_OFF | 108 | header, coords 0 | `00 00 00 00 00 6C` |
 | SCREEN_ON | 109 | header, coords 0 | `00 00 00 00 00 6D` |
 | SET_BRIGHTNESS | 110 | `x = 255·(100−level)/100`; 0 = brightest, 255 = darkest | 50 %: `1F C0 00 00 00 6E` |
+| RESET | 101 | header, coords 0; the device restarts and enumerates again (§4.7) | `00 00 00 00 00 65` |
 | SET_ORIENTATION | 121 | 16 B: header, `orientation+100`, width BE, height BE, zero padding | portrait: `00 00 00 00 00 79 64 01 40 01 E0 00 00 00 00 00` |
 | DISPLAY_BITMAP | 197 | header `x0,y0,x1,y1`, then `w·h·2` bytes RGB565 LE, row-major | full screen: `00 00 04 FD DF C5` + 307 200 B |
 
@@ -82,11 +83,14 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 1. **No acknowledgements.** The device answers only HELLO. Nothing confirms that a bitmap was drawn.
 2. **Commands must not interleave with bitmap payload.** The Python code prevents that with a mutex around its queue. In lcdd a single thread owns the port, so interleaving cannot happen by construction.
 3. **Write pattern.** The Python code writes the header on its own and the payload in chunks of `display_width·8` bytes. Over USB the byte stream is the same as with one combined write, and `lcdd bench` measures equal timings for large transfers (combined is about twice as fast for tiny ones, §10.2). The device nevertheless does not draw combined writes: a filmed benchmark run shows no change during all combined cases (§10.3). lcdd therefore writes the header on its own and the payload in chunks, like Python.
+   A likely explanation comes from upstream PR [mathoudebine/turing-smart-screen-python#1138](https://github.com/mathoudebine/turing-smart-screen-python/pull/1138) (issue #7, macOS): the firmware processes data **per 64-byte USB packet**. A short packet in the middle of the pixel data is drawn padded with stale bytes, and a zero-length packet is drawn as a duplicate packet; either puts the pixel stream out of step. A combined write puts the header and the first 58 payload bytes into one packet. Not verified on our device; probe step 5 of §10.3 does not fit it.
+   On Linux, cdc-acm sends every `write()` as whole 64-byte packets plus at most one short packet at its end, and sends no zero-length packet unless the device has the `SEND_ZERO_PACKET` quirk. With the header in its own `write()` and payload chunks that are a multiple of 64 bytes (`BITMAP_CHUNK` = 2560 B, checked at compile time against `USB_PACKET`), the only short packet of a bitmap is its last one, past which nothing is drawn. This matches §10.4, where rectangles whose payload is not a multiple of 64 bytes (100×20, 1×1) were drawn correctly. The PR also reports that a pixel counter out of step swallows further commands, RESET included, as pixel data.
+   To check the absence of zero-length packets: with `usbmon`, the bulk OUT URBs of a flush are 6 B (headers) and up to 2560 B (payload), none of length 0 (HW-TESTING §8.13).
 4. **Python drops the alpha channel** without compositing. lcdd composites onto the current framebuffer, so transparent PNGs draw correctly.
 5. **Brightness:** Python computes `int(255 - level/100*255)` in floating point. That gives 203 for level 20, where the exact value is 204. lcdd uses exact integer arithmetic.
 6. **Orientation and throughput:** the amount of data is the same in every orientation (`w·h·2` bytes plus 6 bytes of header). Measured: 246.9 kB/s in portrait and 246.0 kB/s in landscape, no difference (§10.2).
 7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the orientation before `SCREEN_OFF` at init, and brightness only while the screen is on.
-8. **Unused commands.** The Python code also defines CLEAR (white, portrait only), RESET (the device re-enumerates), TO_BLACK (untested) and SET_MIRROR. DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used.
+8. **Unused commands.** The Python code also defines CLEAR (white, portrait only), TO_BLACK (untested) and SET_MIRROR. DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used. RESET is sent only on `POST /reset` (§4.7).
 
 ## 4. Architecture
 
@@ -177,6 +181,22 @@ While the device is unplugged, the worker waits for its next open attempt; the s
 Reason: the display is powered by USB, and many computers keep USB powered while off or suspended (USB standby power). Without a `SCREEN_OFF` on exit the backlight stays on with a still image, which wastes power and, on an IPS panel, can leave retention (HW-TESTING §8.12). The same complaint appears in turing-smart-screen-python (issues #181, #531, #687, PR #1082).
 
 A dedicated signal thread with `sigwait()` would not need tokio, but blocking the signals in every thread needs `sigprocmask()`/`pthread_sigmask()`, which `rustix` offers only as unsafe functions of its `runtime` module, and lcdd has no `unsafe` code (§8). tokio's signal handling adds one package (`signal-hook-registry`) and about 45 kB to `lcdd`. It uses `sigaction()` and a `socketpair()`; `RestrictAddressFamilies=` in the unit restricts only `socket()`, and `@system-service` contains both calls (HW-TESTING §8.11 checks the stop in the sandbox).
+### 4.7 Reset
+
+`POST /reset` sets `State::reset` as one change (a new `write_gen`). The worker handles it between flushes, so RESET never lands inside bitmap payload (§3.3 item 2):
+
+1. Send RESET (`00 00 00 00 00 65`), then `tcdrain()`.
+2. Wait until the descriptor reports a hang-up (the device left USB), checking every 20 ms, for at most 5 s (`RESET_HANGUP_TIMEOUT`; the Python implementation sleeps 5 s before reopening). A stop request (§4.6) ends the wait early. Count the reset in `stats.resets`.
+3. Close the port, as on any disconnect: the panel FB becomes invalid, power and brightness unknown.
+4. The normal reconnect (§4.3) reopens the same path once per second, runs INIT and redraws the full frame with the current power state and brightness. That flush carries the reset's generation, so a `wait=1` request returns its report. The wait is 15 s (`RESET_WAIT_TIMEOUT`) instead of 5 s, because re-enumeration, reopening and the full frame (1.25 s) take longer than a flush.
+
+If the device does not leave USB within 5 s, the port is closed and reopened all the same, which still re-initializes the device and redraws it. If the device is not connected when the request arrives, nothing is sent: the next connect clears `State::reset`, because INIT and the full redraw are what the reset would lead to.
+
+Stable device paths matter here: the device may come back as another `ttyACM` number, which only the `/dev/serial/` names follow (README, Device path).
+
+Use: the daemon cannot see when the panel content is wrong (§3.3 item 1). A reset gives a client or a sleep hook a way to bring the module to a known state without a replug, e.g. after a system resume, where turing-smart-screen-python reports corrupted content and lost orientation while the device stayed on USB (issues 591, 419, PR 1069).
+
+Risk: reports in turing-smart-screen-python say that a reset can leave some modules unusable until replugged. The Python program resets at every start unless `RESET_ON_STARTUP: false`, and its wiki recommends `false` for the Turing 3.5" with a separate mainboard. In issue 562 a rev. A module failed after about 30 minutes with the reset and ran 6 hours without it. In PR 1138 a reset at start left a unit ignoring drawing until it was replugged. lcdd therefore never resets on its own. Not yet tested on our module (HW-TESTING §8.14).
 
 ## 5. Diff → rectangles
 
@@ -204,6 +224,7 @@ Client-facing reference: [API.md](API.md), and [openapi.yaml](openapi.yaml) (Ope
 | `POST` | `/image?x=&y=&w=&h=[&wait=0\|1]` | body = raw PNG or JPEG, `Content-Type: image/png` or `image/jpeg` | `200` draw result, or `202` with `wait=0` |
 | `POST` | `/fill[?wait=0\|1]` | `{"x","y","w","h","color":"RRGGBB"}` | `200` draw result, or `202` with `wait=0` |
 | `POST` | `/refresh[?wait=0\|1]` | – | `200` draw result; panel FB invalidated, full redraw |
+| `POST` | `/reset[?wait=0\|1]` | – | `200` draw result of the full redraw after RESET and reconnect (§4.7); `wait=1` waits up to 15 s |
 | `GET` | `/framebuffer` | – | `200` `image/png` of the desired FB |
 
 Request rules:
@@ -307,7 +328,7 @@ The parser uses std only. Unknown options, duplicated options, missing or out-of
 ## 8. Security
 
 - The daemon listens on loopback by default. The unit in `contrib/` listens on `0.0.0.0` and the API has no authentication, so the `IPAddressAllow=` lines decide who can use it.
-- The serial device is opened with `O_NOCTTY` and `TIOCEXCL`, so a second process cannot open it.
+- The serial device is opened with `O_NOCTTY` and `TIOCEXCL`, so a second process cannot open it. The daemon clears the flag (`TIOCNXCL`) before it closes the port: the flag belongs to the tty, and where the tty outlives the close (a device that does not leave USB after RESET, or the pty of the end-to-end test), the daemon's own reopen would otherwise fail with `EBUSY` unless it runs as root.
 - Limits: request bodies (2 MiB for images, 4 KiB for JSON, refused by the announced length before anything is read), request head (16 KiB), timeouts for the head (10 s) and the body (30 s), at most 32 open connections (§6.2, §6.3), image dimensions and decoder allocations (`image::Limits`: at most 320×480 and 16 MiB), and coordinate checks with overflow-free arithmetic.
 - Bounded resources: 4 threads at rest (main, serial worker, 2 runtime workers), at most 4 more while images are decoded or PNGs encoded. The unit sets `TasksMax=16`.
 - Browser protection: `Origin` and `Host` checks, plus required content types (§6).
@@ -672,7 +693,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/serial.rs` | tty open/configure, write, drain, read with timeout, hang-up check | done |
 | `src/fb.rs` | framebuffer, alpha compositing | done, tests |
 | `src/diff.rs` | diff → rectangles | done, tests (incl. randomized coverage test) |
-| `src/worker.rs` | shared state, flush log, serial worker, power sequencing, reconnect, stop | done, tests (flush log, stop) |
+| `src/worker.rs` | shared state, flush log, serial worker, power sequencing, reconnect, stop, reset | done, tests (flush log, stop) |
 | `src/signal.rs` | `SIGTERM`/`SIGINT` as a future (§4.6) | done, e2e-tested |
 | `src/service.rs` | async service layer (`Service`), waiting for flushes, decoding and encoding off the runtime threads, types shared with the MCP bridge, color and image-format parsing | done, tests |
 | `src/http.rs` | tokio runtime and its shutdown, accept loop and connection limit, hyper server settings, REST routes, body limits, validation, Origin/Host checks | done, tests |
@@ -681,7 +702,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/base64.rs` | base64 encode/decode for MCP image data | done, tests (RFC 4648 vectors) |
 | `src/bench.rs` | benchmark (feature `hw-tests`) | done |
 | `src/probe.rs` | interactive hardware checks (feature `hw-tests`) | done |
-| `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp` and the stop (`--on-exit`) | done |
+| `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp`, `POST /reset` with a simulated re-enumeration and the stop (`--on-exit`) | done |
 | `contrib/man/lcdd.8`, `contrib/man/lcdd-mcp.1` | man pages (man(7) macros) | done, `mandoc -T lint`; options and version checked by `cargo test` |
 | `contrib/bash-completion/lcdd`, `contrib/bash-completion/lcdd-mcp` | bash completions (need the `bash-completion` package) | done, `tests/completion.sh`; options checked by `cargo test` |
 | `tests/completion.sh` | test of the bash completions without a terminal | done |

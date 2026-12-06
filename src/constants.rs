@@ -21,7 +21,17 @@ pub const CMD_OVERHEAD_BYTES: usize = 32;
 /// Bitmap payload is written in pieces of this size, after the header in its own write(),
 /// as the Python implementation does. The device does not draw a header + payload written
 /// in one write() (video of `lcdd bench`, docs/DESIGN.md §10.3).
+///
+/// Must be a multiple of `USB_PACKET`: cdc-acm turns every write() into whole packets
+/// plus at most one short packet at its end, and the firmware is reported to process
+/// pixel data per packet (docs/DESIGN.md §3.3).
 pub const BITMAP_CHUNK: usize = DISPLAY.0 as usize * 8;
+
+/// Size of a full-speed USB bulk packet, the unit in which the firmware is reported to
+/// process pixel data.
+pub const USB_PACKET: usize = 64;
+
+const _: () = assert!(BITMAP_CHUNK.is_multiple_of(USB_PACKET), "BITMAP_CHUNK must be whole USB packets");
 
 /// More rectangles than this in one flush are replaced by coarser ones.
 pub const MAX_RECTS: usize = 64;
@@ -32,6 +42,14 @@ pub const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the daemon waits for the serial worker when it stops: a flush in progress
 /// (at most a full frame, ~1.25 s) is completed, then SCREEN_OFF is sent.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long a `wait=1` reset waits: the device leaves USB, enumerates again, the daemon
+/// reopens it (retrying every `POLL_INTERVAL`) and redraws the full frame (~1.25 s).
+pub const RESET_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// After RESET the worker waits up to this long for the device to leave USB (hang-up)
+/// before it closes the port. The Python implementation waits 5 s before reopening.
+pub const RESET_HANGUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often the worker checks the port for hang-up while idle, and retries opening it.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);

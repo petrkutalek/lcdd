@@ -8,8 +8,8 @@ The fake display decodes the rev. A protocol, keeps its own framebuffer and reco
 commands. The test compares that framebuffer with GET /framebuffer, checks command
 order (screen off/on around drawing), the HTTP error codes, the HTTP connection limits
 (keep-alive, timeouts, body and header sizes, connection count), the MCP bridge lcdd-mcp
-(expected next to lcdd), reconnect after a simulated unplug and what the daemon sends
-when it stops (--on-exit).
+(expected next to lcdd), reconnect after a simulated unplug, POST /reset with a
+simulated re-enumeration and what the daemon sends when it stops (--on-exit).
 
 usage: uv run tests/e2e.py target/release/lcdd
 """
@@ -53,6 +53,8 @@ class FakeDisplay:
         self.errors = []
         self.lock = threading.Lock()
         self.master = None
+        # RESET: leave and re-enter "USB" (new pty, white screen); False: ignore RESET
+        self.reenumerate = True
         self.plug()
 
     def plug(self):
@@ -104,6 +106,14 @@ class FakeDisplay:
             ex = ((head[2] & 0x0F) << 6) | (head[3] >> 2)
             ey = ((head[3] & 0x03) << 8) | head[4]
             cmd = head[5]
+            if cmd == 101:
+                self.event("RESET")
+                del buf[:6]
+                if self.reenumerate:
+                    # not from this reader thread: unplug() joins it
+                    threading.Thread(target=self.reenumeration, daemon=True).start()
+                    return
+                continue
             if cmd == 108:
                 self.event("OFF")
             elif cmd == 109:
@@ -132,6 +142,13 @@ class FakeDisplay:
             else:
                 self.errors.append(f"unknown command {cmd}")
             del buf[:6]
+
+    def reenumeration(self):
+        self.unplug()
+        time.sleep(0.3)
+        with self.lock:
+            self.fb = [0xFFFF] * (W * H)
+        self.plug()
 
     def event(self, e):
         with self.lock:
@@ -259,7 +276,8 @@ def main():
                 print("".join(log), end="")
         check("fake display saw no unknown commands", not fake.errors, fake.errors)
         splash_test(binary, os.path.join(tmp, "lcd2"))
-        stop_during_flush_test(binary, os.path.join(tmp, "lcd3"))
+        reset_test(binary, os.path.join(tmp, "lcd3"))
+        stop_during_flush_test(binary, os.path.join(tmp, "lcd6"))
         stop_keep_test(binary, os.path.join(tmp, "lcd4"))
         stop_disconnected_test(binary, os.path.join(tmp, "lcd5"))
         cli_test(binary)
@@ -434,6 +452,65 @@ def stop_disconnected_test(binary, link):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+
+
+def reset_test(binary, link):
+    """POST /reset: RESET, re-enumeration, INIT, full redraw with the current state."""
+    fake = FakeDisplay(link)
+    with subprocess.Popen([binary, "--listen", f"127.0.0.1:{PORT}", "--initial-power", "on", "--brightness", "40",
+                           link], stderr=subprocess.DEVNULL) as proc:
+        try:
+            wait_until(connected, "reset daemon connected")
+            wait_until(lambda: "ON" in fake.events, "screen on")
+            post_json("/fill", {"x": 5, "y": 5, "w": 30, "h": 30, "color": "ff00ff"})
+            post_json("/power", {"on": False})
+            fake.take_events()
+
+            s, r = request("POST", "/reset")
+            ev = fake.take_events()
+            check("reset: 200 after the redraw", s == 200 and r["flushed"]
+                  and r["flush"]["bytes"] == 6 + W * H * 2, (s, r))
+            check("reset: RESET, then INIT and the full frame; screen stays off",
+                  ev == ["RESET", "HELLO", ("ORIENTATION", 0, 320, 480), "OFF", ("BITMAP", 0, 0, 320, 480)], ev)
+            check("reset: framebuffers equal", fake.fb == daemon_fb())
+            st = request("GET", "/status")[1]
+            check("reset: stats", st["stats"]["resets"] == 1 and st["stats"]["connects"] == 2
+                  and st["power"] == "off", st)
+
+            post_json("/power", {"on": True})
+            fake.take_events()
+            s, r = request("POST", "/reset?wait=0")
+            check("reset wait=0 -> 202", s == 202 and not r["flushed"], (s, r))
+            wait_until(lambda: "BRIGHTNESS" in [e[0] for e in fake.events if isinstance(e, tuple)], "redraw")
+            ev = fake.take_events()
+            check("reset: screen on again with the brightness", ev[:1] == ["RESET"] and ev[-3:] ==
+                  [("BITMAP", 0, 0, 320, 480), "ON", ("BRIGHTNESS", 153)], ev)
+
+            # a device that stays on USB is reopened after the hang-up timeout (5 s)
+            fake.reenumerate = False
+            t0 = time.monotonic()
+            s, r = request("POST", "/reset")
+            took = time.monotonic() - t0
+            ev = fake.take_events()
+            check("reset without re-enumeration: reopened after ~5 s", s == 200 and 5 <= took < 9
+                  and ev[:3] == ["RESET", "HELLO", ("ORIENTATION", 0, 320, 480)], (s, round(took, 1), ev[:3]))
+            fake.reenumerate = True
+
+            # while disconnected nothing is sent; the reconnect initializes the device anyway
+            fake.unplug()
+            wait_until(lambda: not request("GET", "/status")[1]["connected"], "disconnect detected")
+            s, _ = request("POST", "/reset?wait=0")
+            fake.plug()
+            wait_until(connected, "reconnect")
+            wait_until(lambda: "ON" in fake.events, "screen on after reconnect")
+            ev = fake.take_events()
+            st = request("GET", "/status")[1]
+            check("reset while disconnected: no RESET sent", s == 202 and "RESET" not in ev
+                  and st["stats"]["resets"] == 3, (s, ev[:4], st["stats"]))
+            check("reset: no unknown commands", not fake.errors, fake.errors)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
 
 
 def http_limit_tests():
