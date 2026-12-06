@@ -460,7 +460,31 @@ curl -s -X POST http://127.0.0.1:8523/fill -d '{"x":10,"y":10,"w":100,"h":20,"co
 
 Stop the capture with Ctrl-C. Expected: URB lengths of 6 (headers and commands), 2560 and smaller payload lengths, and no URB of length `0`.
 
-### 8.14 What to report
+### 8.14 Reset (DESIGN §4.6)
+
+Run this last: a reset may leave the module ignoring drawing until it is replugged. Draw something first, so the redraw is visible:
+
+```bash
+curl -s -H 'Content-Type: application/json' -d '{"x":0,"y":0,"w":320,"h":60,"color":"ff8000"}' http://127.0.0.1:8523/fill
+```
+
+```bash
+time curl -s -X POST http://127.0.0.1:8523/reset
+```
+
+Expected:
+- The display goes white or dark for a few seconds (restart), then shows the same content as before, with the orange bar, at the same brightness.
+- `"flushed":true`, `"bytes":307218` (screen on), `real` well below 15 s.
+- The log shows `reset sent, device left USB after N ms; reconnecting`, then `connected to ...`. `dmesg` shows the USB disconnect and the new enumeration; note whether the tty name changed.
+- `GET /status`: `stats.resets` is 1, `stats.connects` grew by 1.
+
+Then draw again (e.g. the fill above with another color). Expected: drawn at once. If nothing is drawn any more, the module is one of those that ignore drawing after a reset: note it and replug.
+
+If the log says `device still present after 5 s`, the module did not restart on RESET; note what the display showed.
+
+After a system resume (optional): suspend the computer with the display attached and the daemon running, resume, and note what the display shows. Then send the reset above and note whether that restores it. With the sleep hook from the README, check that the display is redrawn after resume without further action.
+
+### 8.15 What to report
 
 - The daemon log.
 - The JSON responses with `bytes` and `ms` from §8.2 and §8.3.
@@ -468,5 +492,6 @@ Stop the capture with Ctrl-C. Expected: URB lengths of 6 (headers and commands),
 - For the test patterns (§8.9): faults per pattern, the gamma read from `05_gamma`, and the smallest readable text size from `10_text`.
 - For the sandbox (§8.11): the `systemctl status` output and any log line with `os error 1`.
 - For USB packets (§8.13): the list of URB lengths.
+- For the reset (§8.14): the log lines, the time, whether the tty name changed, whether drawing works afterwards, and what the display showed after resume with and without the reset.
 - For image retention (§8.12): brightness, time with the checkerboard, visibility of the ghost in the gray fill, the control with the inverted checkerboard, and the time until the ghost was gone.
 - Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).

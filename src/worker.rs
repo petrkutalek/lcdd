@@ -13,6 +13,7 @@ use tokio::sync::watch;
 
 use crate::constants::{
     BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, FLUSH_HISTORY, MAX_RECTS, ORIENTATION, POLL_INTERVAL,
+    RESET_HANGUP_TIMEOUT,
 };
 use crate::diff::diff;
 use crate::fb::Framebuffer;
@@ -42,6 +43,10 @@ pub struct Stats {
     pub commands: u64,
     pub bytes: u64,
     pub connects: u64,
+    /// RESET commands sent (`POST /reset`). Defaults to 0 when missing, so a newer
+    /// `lcdd-mcp` reads the status of an older daemon.
+    #[serde(default)]
+    pub resets: u64,
     pub last_flush: FlushReport,
 }
 
@@ -56,6 +61,9 @@ pub struct State {
     pub brightness: u8,
     /// Forget what the panel shows and send everything again.
     pub refresh: bool,
+    /// Send RESET: the device leaves USB and enumerates again; the worker reconnects and
+    /// redraws everything. Cleared without sending when the worker (re)connects anyway.
+    pub reset: bool,
     pub connected: bool,
     pub sub_revision: Option<&'static str>,
     pub stats: Stats,
@@ -71,6 +79,7 @@ impl State {
             power,
             brightness,
             refresh: false,
+            reset: false,
             connected: false,
             sub_revision: None,
             stats: Stats::default(),
@@ -155,6 +164,9 @@ impl Shared {
     }
 }
 
+/// How often the worker checks for the hang-up after RESET.
+const RESET_POLL: Duration = Duration::from_millis(20);
+
 struct Worker {
     shared: Arc<Shared>,
     device: PathBuf,
@@ -218,6 +230,13 @@ impl Worker {
             }
         }
 
+        if st.reset {
+            st.reset = false;
+            drop(st);
+            self.reset_device();
+            return;
+        }
+
         // snapshot under the lock, send without it
         let generation = st.write_gen;
         let want_on = st.power == Power::On;
@@ -255,9 +274,33 @@ impl Worker {
         }
     }
 
+    /// Sends RESET, waits until the device has left USB, and closes the port. The normal
+    /// reconnect then runs INIT and redraws the full frame; the flush that does it carries
+    /// the change that asked for the reset. A device that does not leave USB within
+    /// `RESET_HANGUP_TIMEOUT` is reopened all the same.
+    fn reset_device(&mut self) {
+        let port = self.port.as_mut().expect("connected");
+        if let Err(e) = port.write_all(&proto::reset()).and_then(|()| port.drain()) {
+            self.disconnect(&format!("write failed: {e}"));
+            return;
+        }
+        let sent = Instant::now();
+        while !port.hung_up() && sent.elapsed() < RESET_HANGUP_TIMEOUT {
+            thread::sleep(RESET_POLL);
+        }
+        let reason = if port.hung_up() {
+            format!("reset sent, device left USB after {} ms", sent.elapsed().as_millis())
+        } else {
+            format!("reset sent, device still present after {} s", RESET_HANGUP_TIMEOUT.as_secs())
+        };
+        self.shared.lock().stats.resets += 1;
+        self.disconnect(&reason);
+    }
+
     fn has_work(&self, st: &State) -> bool {
         st.write_gen != st.flushed_gen
             || st.refresh
+            || st.reset
             // after (re)connect: draw the full frame, also while the screen is off
             || !self.panel_valid
             || self.applied_on != Some(st.power == Power::On)
@@ -348,6 +391,8 @@ impl Worker {
         self.applied_brightness = None;
 
         let mut st = self.shared.lock();
+        // INIT and the full redraw after this connect do what a reset would
+        st.reset = false;
         st.connected = true;
         st.sub_revision = sub_revision;
         st.stats.connects += 1;

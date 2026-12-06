@@ -4,6 +4,8 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 
 ## Unreleased
 
+- `POST /reset[?wait=0]`: sends RESET to the device. The device restarts and enumerates again; the daemon reconnects, initializes it and redraws the whole content with the current power state and brightness. `wait=1` waits up to 15 s for the redraw. New status field `stats.resets`.
+- The daemon releases the exclusive mode of the serial port (`TIOCNXCL`) before closing it. Before, reopening a tty that outlived the close failed with `EBUSY` for an unprivileged daemon, so it could not reconnect.
 - Payload chunk size is checked at compile time to be a multiple of the 64-byte USB packet; `docs/DESIGN.md` §3.3 describes the per-packet processing reported in turing-smart-screen-python PR #1138.
 - Image retention test (`docs/HW-TESTING.md` §8.12): 40 px checkerboards in `assets/retention/` and `tools/retention_exercise.sh`, which clears the ghost by filling the display with black and white in turn.
 - Man pages `lcdd(8)` and `lcdd-mcp(1)` (`contrib/man/`) and bash completions for both commands (`contrib/bash-completion/`), included in the release archives.

@@ -39,6 +39,14 @@ pub const MAX_RECTS: usize = 64;
 /// How long a `wait=1` request waits for its flush. A full frame takes ~1.25 s.
 pub const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a `wait=1` reset waits: the device leaves USB, enumerates again, the daemon
+/// reopens it (retrying every `POLL_INTERVAL`) and redraws the full frame (~1.25 s).
+pub const RESET_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// After RESET the worker waits up to this long for the device to leave USB (hang-up)
+/// before it closes the port. The Python implementation waits 5 s before reopening.
+pub const RESET_HANGUP_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How often the worker checks the port for hang-up while idle, and retries opening it.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
