@@ -241,9 +241,7 @@ def main():
         fake = FakeDisplay(link)
         log = []
         with subprocess.Popen(
-            # no periodic resend here: the checks below expect exact command sequences
-            [binary, "--listen", f"127.0.0.1:{PORT}", "--background", "102030", "--brightness", "40",
-             "--reassert", "0", link],
+            [binary, "--listen", f"127.0.0.1:{PORT}", "--background", "102030", "--brightness", "40", link],
             stderr=subprocess.PIPE,
             text=True,
         ) as proc:
@@ -257,7 +255,6 @@ def main():
                 print("".join(log), end="")
         check("fake display saw no unknown commands", not fake.errors, fake.errors)
         splash_test(binary, os.path.join(tmp, "lcd2"))
-        reassert_test(binary, os.path.join(tmp, "lcd3"))
         cli_test(binary)
     print(f"{check.failed} failure(s)")
     return 1 if check.failed else 0
@@ -352,35 +349,6 @@ def splash_test(binary, link):
         finally:
             proc.terminate()
             proc.wait(timeout=5)
-
-
-def reassert_test(binary, link):
-    """--reassert: the power state and the brightness are sent again periodically (issue #9)."""
-    fake = FakeDisplay(link)
-    with subprocess.Popen([binary, "--listen", f"127.0.0.1:{PORT}", "--initial-power", "on", "--brightness", "40",
-                           "--reassert", "1", link], stderr=subprocess.DEVNULL) as proc:
-        try:
-            wait_until(connected, "reassert daemon connected")
-            wait_until(lambda: "ON" in fake.events, "screen on")
-            fake.take_events()
-            flushes = request("GET", "/status")[1]["stats"]["flushes"]
-            time.sleep(3.5)
-            ev = fake.take_events(settle=0.1)
-            pairs = len(ev) // 2
-            check("reassert while on: ON, brightness, repeated", pairs >= 2 and ev == ["ON", ("BRIGHTNESS", 153)] * pairs,
-                  ev)
-            st = request("GET", "/status")[1]
-            check("reassert counts as flushes", st["stats"]["flushes"] >= flushes + 2
-                  and st["stats"]["last_flush"]["rects"] == 0, st["stats"])
-            s, st = post_json("/power", {"on": False})
-            time.sleep(3.5)
-            ev = fake.take_events(settle=0.1)
-            check("reassert while off: only SCREEN_OFF, repeated", s == 200 and len(ev) >= 3 and set(ev) == {"OFF"}, ev)
-            check("reassert: framebuffers equal", fake.fb == daemon_fb())
-        finally:
-            proc.terminate()
-            proc.wait(timeout=5)
-        check("reassert: fake display saw no unknown commands", not fake.errors, fake.errors)
 
 
 def http_limit_tests():

@@ -166,18 +166,12 @@ struct Worker {
     applied_on: Option<bool>,
     applied_brightness: Option<u8>,
     last_open_error: Option<String>,
-    /// Period of sending the power state and brightness again; `None` = never.
-    reassert: Option<Duration>,
-    next_reassert: Instant,
 }
 
 /// Starts the serial worker. It runs for the life of the process; if it panics, the
 /// process exits with status 1 (requests could not be served without it), so a service
 /// manager can restart the daemon.
-///
-/// With `reassert`, the power state and the brightness are sent again at that period,
-/// because the device can change them on its own (issue #9).
-pub fn spawn(shared: Arc<Shared>, device: PathBuf, reassert: Option<Duration>) -> thread::JoinHandle<()> {
+pub fn spawn(shared: Arc<Shared>, device: PathBuf) -> thread::JoinHandle<()> {
     let mut w = Worker {
         shared,
         device,
@@ -187,8 +181,6 @@ pub fn spawn(shared: Arc<Shared>, device: PathBuf, reassert: Option<Duration>) -
         applied_on: None,
         applied_brightness: None,
         last_open_error: None,
-        reassert,
-        next_reassert: Instant::now(),
     };
     thread::Builder::new()
         .name("serial".into())
@@ -211,7 +203,6 @@ impl Worker {
             thread::sleep(POLL_INTERVAL);
             return;
         }
-        self.reassert_if_due();
 
         let shared = Arc::clone(&self.shared);
         let mut st = shared.lock();
@@ -261,19 +252,6 @@ impl Worker {
                 }
             }
             Err(e) => self.disconnect(&format!("write failed: {e}")),
-        }
-    }
-
-    /// Forgets the power state and brightness last sent once the period is over, so the
-    /// next flush sends them again: `SCREEN_ON` and the brightness while on, `SCREEN_OFF`
-    /// while off. Checked at least once per `POLL_INTERVAL`, also while idle.
-    fn reassert_if_due(&mut self) {
-        let Some(period) = self.reassert else { return };
-        let now = Instant::now();
-        if now >= self.next_reassert {
-            self.applied_on = None;
-            self.applied_brightness = None;
-            self.next_reassert = now + period;
         }
     }
 
@@ -368,8 +346,6 @@ impl Worker {
         // init() switched the screen off; brightness is unknown until sent
         self.applied_on = Some(false);
         self.applied_brightness = None;
-        // the first flush sends the state anyway
-        self.next_reassert = Instant::now() + self.reassert.unwrap_or_default();
 
         let mut st = self.shared.lock();
         st.connected = true;

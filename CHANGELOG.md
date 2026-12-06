@@ -4,8 +4,6 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 
 ## Unreleased
 
-- `lcdd`: the power state and the brightness are sent to the device again every 10 s (`--reassert SECONDS`, `0` = never). Under heavy use the display was seen switched off while the daemon took it to be on ([#9](https://github.com/petrkutalek/lcdd/issues/9)). `stats.flushes`, `stats.commands` and `stats.bytes` now also count these transfers.
-- Serial port: RTS/CTS hardware handshake is no longer enabled, and is cleared if another program left it set; USB bulk transfers have their own flow control.
 - Payload chunk size is checked at compile time to be a multiple of the 64-byte USB packet; `docs/DESIGN.md` §3.3 describes the per-packet processing reported in turing-smart-screen-python PR #1138.
 - Image retention test (`docs/HW-TESTING.md` §8.12): 40 px checkerboards in `assets/retention/` and `tools/retention_exercise.sh`, which clears the ghost by filling the display with black and white in turn.
 - Man pages `lcdd(8)` and `lcdd-mcp(1)` (`contrib/man/`) and bash completions for both commands (`contrib/bash-completion/`), included in the release archives.

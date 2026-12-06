@@ -99,7 +99,7 @@ Response `200`, `application/json`:
 | `orientation` | string | always `"portrait"` |
 | `power` | string | `"on"`, `"off"`, or `"off-until-image"` (off until the first drawing request, see §3.3) |
 | `brightness` | integer | 0..100, the requested level |
-| `stats.flushes` | integer | number of transfers to the device since start, including the periodic resend of the power state and brightness (`--reassert`, every 10 s by default) |
+| `stats.flushes` | integer | number of transfers to the device since start |
 | `stats.commands` | integer | number of device commands sent |
 | `stats.bytes` | integer | bytes sent to the device |
 | `stats.connects` | integer | successful (re)connects to the device |

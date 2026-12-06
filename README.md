@@ -115,7 +115,6 @@ lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 | `--brightness 0..100` | `50` | brightness after start |
 | `--background RRGGBB` | `000000` | initial framebuffer color |
 | `--initial-power MODE` | `first-image` | power after start: `off`, `on`, `first-image` (off until the first `/image` or `/fill` is drawn) or `splash` (on with the built-in splash screen) |
-| `--reassert SECONDS` | `10` | send the power state and brightness again every SECONDS (0..3600, `0` = never); the device cannot report them and was seen switched off under heavy use ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)) |
 
 The same reference, with exit codes, is in the man pages `lcdd(8)` and `lcdd-mcp(1)` ([contrib/man/](contrib/man/), see [Install](#install)).
 

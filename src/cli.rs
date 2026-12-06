@@ -2,9 +2,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::time::Duration;
 
-use crate::constants::{MAX_REASSERT_SECS, REASSERT_INTERVAL};
 use crate::service::parse_rgb;
 
 pub const USAGE: &str = "\
@@ -21,8 +19,6 @@ options:
                            on           on at once, showing the background
                            first-image  off until the first /image or /fill is drawn
                            splash       on with the built-in splash screen
-  --reassert SECONDS     send power state and brightness  (default 10, 0 = never)
-                         again every SECONDS (0..3600)
   --help                 show this help
   --version              show the version
 
@@ -46,8 +42,6 @@ pub struct DaemonArgs {
     pub brightness: u8,
     pub background: (u8, u8, u8),
     pub initial_power: InitialPower,
-    /// Period of sending the power state and brightness again; `None` = never.
-    pub reassert: Option<Duration>,
 }
 
 /// Arguments of the hardware tools (`bench`, `probe`).
@@ -90,7 +84,6 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     let mut brightness: Option<u8> = None;
     let mut background: Option<(u8, u8, u8)> = None;
     let mut initial_power: Option<InitialPower> = None;
-    let mut reassert: Option<Option<Duration>> = None;
 
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -114,7 +107,6 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 };
                 set(&mut initial_power, &arg, mode)?
             }
-            "--reassert" if daemon => set(&mut reassert, &arg, parse_reassert(&value(&mut it, &arg)?)?)?,
             s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
             _ => {
                 if device.is_some() {
@@ -136,7 +128,6 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             brightness,
             background: background.unwrap_or((0, 0, 0)),
             initial_power: initial_power.unwrap_or(InitialPower::FirstImage),
-            reassert: reassert.unwrap_or(Some(REASSERT_INTERVAL)),
         }),
     })
 }
@@ -154,15 +145,6 @@ fn set<T>(slot: &mut Option<T>, opt: &str, v: T) -> Result<(), String> {
 
 fn parse_brightness(v: &str) -> Result<u8, String> {
     v.parse::<u8>().ok().filter(|&b| b <= 100).ok_or_else(|| format!("--brightness: expected 0..100, got '{v}'"))
-}
-
-fn parse_reassert(v: &str) -> Result<Option<Duration>, String> {
-    let secs = v
-        .parse::<u64>()
-        .ok()
-        .filter(|&s| s <= MAX_REASSERT_SECS)
-        .ok_or_else(|| format!("--reassert: expected 0..{MAX_REASSERT_SECS} seconds, got '{v}'"))?;
-    Ok((secs > 0).then(|| Duration::from_secs(secs)))
 }
 
 fn parse_color(v: &str) -> Result<(u8, u8, u8), String> {
@@ -194,26 +176,8 @@ mod tests {
                 brightness: 50,
                 background: (0, 0, 0),
                 initial_power: InitialPower::FirstImage,
-                reassert: Some(Duration::from_secs(10)),
             })
         );
-    }
-
-    #[test]
-    fn reassert_values() {
-        let period = |v: &str| match p(&["--reassert", v, "/a"]) {
-            Ok(Command::Daemon(d)) => Ok(d.reassert),
-            Ok(_) => panic!(),
-            Err(e) => Err(e),
-        };
-        assert_eq!(period("0"), Ok(None));
-        assert_eq!(period("1"), Ok(Some(Duration::from_secs(1))));
-        assert_eq!(period("3600"), Ok(Some(Duration::from_secs(3600))));
-        assert!(period("3601").is_err());
-        assert!(period("-1").is_err());
-        assert!(period("1.5").is_err());
-        assert!(p(&["--reassert", "1", "--reassert", "2", "/a"]).is_err());
-        assert!(p(&["bench", "--reassert", "1", "/dev/x"]).is_err());
     }
 
     #[test]

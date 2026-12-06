@@ -43,7 +43,7 @@
 | Panel | 320×480 IPS, RGB565 |
 | Interface | USB CDC ACM (`/dev/ttyACM*`), VID `0x1a86`, PID `0x5722`, serial `USB35INCHIPSV2` |
 | Identification | HELLO reply `01 01 01 01 01 01`, i.e. sub-revision `USBMONITOR_3_5` |
-| Line settings | 115200 Bd, 8N1, no hardware handshake (the Python implementation enables RTS/CTS; USB bulk transfers have their own flow control, issue #9) |
+| Line settings | 115200 Bd, 8N1, RTS/CTS (as in the Python implementation) |
 
 With CDC ACM the baud rate set on the host does not limit throughput: data travels as USB bulk transfers. The real throughput is limited by the device firmware and is measured with `lcdd bench`.
 
@@ -103,7 +103,7 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 
 ### 4.2 Serial worker loop
 
-1. Wait on a `Condvar` until there is work: a new `write_gen`, a refresh, an invalid panel FB (after a (re)connect), or a power or brightness state that differs from what was last sent. While idle, check the port for hang-up once per second. Every `--reassert` seconds (default 10), forget the power state and brightness last sent, so that the next flush sends them again (§4.4).
+1. Wait on a `Condvar` until there is work: a new `write_gen`, a refresh, an invalid panel FB (after a (re)connect), or a power or brightness state that differs from what was last sent. While idle, check the port for hang-up once per second.
 2. Under the lock: note `write_gen`, the power state and the brightness, diff the desired FB against the panel FB, copy the pixels of the resulting rectangles (§5), unlock. The diff covers the whole screen (153 600 `u16` comparisons), so no dirty-region bookkeeping is needed. If the panel FB is invalid, every pixel counts as changed.
 3. Without the lock, send the flush in the order of §4.4: `SCREEN_OFF` if needed, the rectangles, `tcdrain()`, `SCREEN_ON` and brightness if needed, `tcdrain()`. Bitmaps are sent whatever the power state; the panel keeps pixels sent while it is off. HTTP handlers are never blocked for the duration of a serial transfer.
 4. Update the panel FB, set `flushed_gen` to the noted `write_gen`, update the statistics and publish the flush in the flush log: a `tokio::sync::watch` channel holding the latest flushed generation and the reports of the last 16 flushes, each with the range of generations it carried. HTTP handlers waiting for a generation wake up and take the report of the flush that carried their change (§6.1). A write error instead marks the port as disconnected (§4.3).
@@ -146,8 +146,6 @@ Further rules:
 A newly visible screen therefore always shows a complete frame. This covers the first image, `POST /power` and the redraw after a reconnect.
 
 While the screen is off, only bitmaps follow `SCREEN_OFF` (§3.3). `POST /brightness` while off stores the level and returns at once; the level is sent right after the next `SCREEN_ON`. The two commands (12 B) are sent within about 0.25 ms of each other.
-
-**Reassert.** The protocol cannot read the power state or the brightness back. Under heavy use the device was seen switched off while the daemon took it to be on, and a single `SCREEN_ON` brought the picture back ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). The worker therefore sends the state again every `--reassert` seconds (default 10, `0` = never): `SCREEN_ON` and the brightness while on, `SCREEN_OFF` while off (never brightness while off, §3.3 item 7). It does this through the same rules as any other change: the worker forgets what it last sent, and the next flush follows the order above. A reassert flush without pixel changes counts in `stats.flushes`, `stats.commands` and `stats.bytes`, completes no request and costs 12 B (6 B while off). The interval bounds such an outage; it does not prevent it.
 
 The probe also showed that brightness 0 % is fully dark, so it looks the same as off. The fallbacks considered before the probe (switching on at brightness 0 and then drawing, or switching on and then drawing) are not needed.
 
@@ -282,7 +280,7 @@ The server speaks HTTP/1.1 only (`hyper::server::conn::http1`). Client-facing de
 
 ```
 lcdd [--listen ADDR:PORT] [--brightness 0..100] [--background RRGGBB]
-     [--initial-power off|on|first-image|splash] [--reassert SECONDS] <DEVICE>
+     [--initial-power off|on|first-image|splash] <DEVICE>
 lcdd bench [--brightness 0..100] <DEVICE>
 lcdd probe [--brightness 0..100] <DEVICE>
 ```

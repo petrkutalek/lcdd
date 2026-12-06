@@ -28,10 +28,6 @@ _lcdd()
         --background)
             return
             ;;
-        --reassert)
-            [[ -z $sub ]] && COMPREPLY=($(compgen -W '0 5 10 30 60' -- "$cur"))
-            return
-            ;;
         --listen)
             if [[ -z $sub ]]; then
                 COMPREPLY=($(compgen -W '127.0.0.1:8523 0.0.0.0:8523 [::1]:8523 [::]:8523' -- "$cur"))
@@ -53,7 +49,7 @@ _lcdd()
             continue
         fi
         case ${words[i]} in
-            --listen | --brightness | --background | --initial-power | --reassert)
+            --listen | --brightness | --background | --initial-power)
                 seen[${words[i]}]=1
                 skip=1
                 ;;
@@ -69,7 +65,7 @@ _lcdd()
 
     if [[ $cur == -* ]]; then
         local opts="--brightness" o
-        [[ -z $sub ]] && opts+=" --listen --background --initial-power --reassert"
+        [[ -z $sub ]] && opts+=" --listen --background --initial-power"
         local avail=""
         for o in $opts; do
             [[ -z ${seen[$o]-} ]] && avail+=" $o"

@@ -35,10 +35,7 @@ impl Port {
 
         let mut t = tcgetattr(&file)?;
         t.make_raw();
-        t.control_modes |= ControlModes::CLOCAL | ControlModes::CREAD;
-        // no RTS/CTS: USB bulk transfers have their own flow control. Cleared explicitly,
-        // because termios settings outlive the descriptor and another program may have set it.
-        t.control_modes -= ControlModes::CRTSCTS;
+        t.control_modes |= ControlModes::CLOCAL | ControlModes::CREAD | ControlModes::CRTSCTS;
         t.set_speed(BAUD)?;
         // read() returns after at least 1 byte or after the timeout
         t.special_codes[SpecialCodeIndex::VMIN] = 0;
