@@ -460,7 +460,27 @@ curl -s -X POST http://127.0.0.1:8523/fill -d '{"x":10,"y":10,"w":100,"h":20,"co
 
 Stop the capture with Ctrl-C. Expected: URB lengths of 6 (headers and commands), 2560 and smaller payload lengths, and no URB of length `0`.
 
-### 8.14 What to report
+### 8.14 Reassert of power state and brightness (issue #9)
+
+Start the daemon with a short interval, so that a resend happens every second:
+
+```bash
+./target/release/lcdd --initial-power on --reassert 1 /dev/ttyACM0
+```
+
+```bash
+curl -s http://127.0.0.1:8523/status; sleep 5; curl -s http://127.0.0.1:8523/status
+```
+
+Expected: `stats.flushes` grows by about one per second and `stats.commands` by about two per second; the picture does not flicker and the brightness does not change.
+
+```bash
+curl -s -H 'Content-Type: application/json' -d '{"on":false}' http://127.0.0.1:8523/power
+```
+
+Expected: the screen goes dark and stays dark, without backlight glow, for at least 10 s while `SCREEN_OFF` is sent again every second (`stats.commands` grows by one per second).
+
+### 8.15 What to report
 
 - The daemon log.
 - The JSON responses with `bytes` and `ms` from §8.2 and §8.3.
@@ -468,5 +488,6 @@ Stop the capture with Ctrl-C. Expected: URB lengths of 6 (headers and commands),
 - For the test patterns (§8.9): faults per pattern, the gamma read from `05_gamma`, and the smallest readable text size from `10_text`.
 - For the sandbox (§8.11): the `systemctl status` output and any log line with `os error 1`.
 - For USB packets (§8.13): the list of URB lengths.
+- For the reassert (§8.14): whether the picture flickers or the brightness changes on each resend, and whether the screen stays dark while off.
 - For image retention (§8.12): brightness, time with the checkerboard, visibility of the ghost in the gray fill, the control with the inverted checkerboard, and the time until the ghost was gone.
 - Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).
