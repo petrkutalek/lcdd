@@ -49,9 +49,9 @@ def background():
 
 
 def png(im):
-    out = io.BytesIO()
-    im.save(out, "PNG", compress_level=1)
-    return out.getvalue()
+    with io.BytesIO() as out:
+        im.save(out, "PNG", compress_level=1)
+        return out.getvalue()
 
 
 class Lcd:

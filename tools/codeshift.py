@@ -6,8 +6,8 @@ the pixel byte replacement (DESIGN §3.3 item 9, HW-TESTING §8.14).
 
 lcdd sends no pixel byte equal to a device command code: red moves one step or blue
 up to two steps (proto::wire_pixel). The pattern holds four ramps of 32 bands; a white
-tick marks every band whose colour lcdd changes. On the display neighbouring bands at
-the ticks merge; GET /framebuffer keeps the exact colours.
+tick marks every band whose color lcdd changes. On the display neighboring bands at
+the ticks merge; GET /framebuffer keeps the exact colors.
 
   1  red 0..31,  green 43, blue 0   changes red   8, 12, 13, 24
   2  blue 0..31, green 43, red 0    changes blue  5, 6, 7, 12, 13, 14, 25, 26
@@ -99,14 +99,15 @@ BLACK, WHITE = (0, 0, 0), (255, 255, 255)
 
 
 def pattern(on_panel):
-    """Rows of the pattern; on_panel=True gives the colours the panel gets."""
+    """Rows of the pattern; on_panel=True gives the colors the panel gets."""
     rows = []
-    for _, colour, _ in RAMPS:
-        bands = [colour(i) for i in range(32)]
+    for _, color, _ in RAMPS:
+        bands = [color(i) for i in range(32)]
         shown = [wire_pixel(p) for p in bands] if on_panel else bands
         rows += [[rgb888(shown[x // BAND]) for x in range(W)]] * RAMP_H
-        # white tick under every band whose colour lcdd changes
-        tick = [WHITE if wire_pixel(bands[x // BAND]) != bands[x // BAND] and 2 <= x % BAND < 8 else BLACK for x in range(W)]
+        # white tick under every band whose color lcdd changes
+        changed = [wire_pixel(p) != p for p in bands]
+        tick = [WHITE if changed[x // BAND] and 2 <= x % BAND < 8 else BLACK for x in range(W)]
         rows += [[BLACK] * W] * GAP_H + [tick] * TICK_H + [[BLACK] * W] * GAP_H
     return rows
 
@@ -135,8 +136,8 @@ def main():
         write_png(args.preview, preview)
         print(args.preview)
 
-    for label, colour, channel in RAMPS:
-        changes = [f"{i}->{channel(wire_pixel(colour(i)))}" for i in range(32) if wire_pixel(colour(i)) != colour(i)]
+    for label, color, channel in RAMPS:
+        changes = [f"{i}->{channel(wire_pixel(color(i)))}" for i in range(32) if wire_pixel(color(i)) != color(i)]
         print(f"  {label}: {', '.join(changes) or 'no change'}")
     return 0
 

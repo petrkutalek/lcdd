@@ -15,6 +15,7 @@ usage: uv run tests/e2e.py target/release/lcdd
 """
 
 import base64
+import contextlib
 import http.client
 import io
 import json
@@ -47,16 +48,20 @@ COMMAND_CODES = {40, 41, 69, 101, 102, 103, 108, 109, 110, 121, 122, 195, 197}
 
 
 def safe_high(b):
+    """High byte rrrrrggg as sent: red one step down, else one step up (proto::SAFE_HIGH)."""
     if b not in COMMAND_CODES:
         return b
     return b - 8 if b >= 8 and b - 8 not in COMMAND_CODES else b + 8
 
 
 def safe_low(b):
+    """Low byte gggbbbbb as sent: blue -1, +1, -2, +2, green bits kept (proto::SAFE_LOW)."""
     if b not in COMMAND_CODES:
         return b
+    blue = b & 0x1F
     for d in (-1, 1, -2, 2):
-        if 0 <= (b & 0x1F) + d <= 31 and (c := (b & 0xE0) | ((b & 0x1F) + d)) not in COMMAND_CODES:
+        c = (b & 0xE0) | (blue + d)
+        if 0 <= blue + d <= 31 and c not in COMMAND_CODES:
             return c
     raise ValueError(b)
 
@@ -195,11 +200,10 @@ class FakeDisplay:
 
 
 def request(method, path, body=None, headers=None):
-    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
-    c.request(method, path, body=body, headers=headers or {})
-    r = c.getresponse()
-    data = r.read()
-    c.close()
+    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)) as c:
+        c.request(method, path, body=body, headers=headers or {})
+        r = c.getresponse()
+        data = r.read()
     ctype = r.getheader("Content-Type", "")
     return r.status, (json.loads(data) if ctype == "application/json" and data else data)
 
@@ -232,15 +236,15 @@ def post_json(path, obj):
 
 
 def png(img):
-    out = io.BytesIO()
-    img.save(out, "PNG")
-    return out.getvalue()
+    with io.BytesIO() as out:
+        img.save(out, "PNG")
+        return out.getvalue()
 
 
 def jpeg(img):
-    out = io.BytesIO()
-    img.convert("RGB").save(out, "JPEG", quality=90)
-    return out.getvalue()
+    with io.BytesIO() as out:
+        img.convert("RGB").save(out, "JPEG", quality=90)
+        return out.getvalue()
 
 
 def daemon_fb():
@@ -318,8 +322,8 @@ def tool_call(send, name, args, rid=10):
 
 def mcp_checks(prefix, send, fake, level):
     """MCP tool checks; `send` returns the JSON-RPC response."""
-    r = send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-              "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}}})
+    params = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}}
+    r = send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params})
     check(f"{prefix}: initialize", r["result"]["protocolVersion"] == "2025-06-18"
           and "tools" in r["result"]["capabilities"], r)
     tools = {t["name"] for t in send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]}
@@ -549,7 +553,8 @@ def http_limit_tests():
     r = raw_exchange(b"POST /image?x=0&y=0&w=1&h=1 HTTP/1.1\r\n" + head
                      + f"Content-Length: {MAX_IMAGE_BODY + 1}\r\n\r\n".encode() + b"\0" * 4096)
     check("image body too large -> 413", status_line(r) == 413, r[:80])
-    r = raw_exchange(b"POST /image?x=0&y=0&w=1&h=1 HTTP/1.1\r\n" + head + b"Content-Length: 1000000000000000\r\n\r\nabc")
+    r = raw_exchange(b"POST /image?x=0&y=0&w=1&h=1 HTTP/1.1\r\n" + head
+                     + b"Content-Length: 1000000000000000\r\n\r\nabc")
     check("huge Content-Length -> 413", status_line(r) == 413, r[:80])
     check("daemon alive after huge Content-Length", request("GET", "/status")[0] == 200)
 
@@ -558,8 +563,7 @@ def http_limit_tests():
     check("request head too large -> 431", status_line(r) == 431, r[:80])
 
     # keep-alive: several requests on one connection, also pipelined
-    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
-    try:
+    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)) as c:
         statuses, socks = [], set()
         for _ in range(3):
             c.request("GET", "/status")
@@ -569,48 +573,40 @@ def http_limit_tests():
             socks.add(id(c.sock))
         check("keep-alive: three requests on one connection", statuses == [200] * 3 and len(socks) == 1,
               (statuses, len(socks)))
-    finally:
-        c.close()
     r = raw_exchange(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
                      b"GET /nope HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
     check("pipelining: answers in order", r.count(b"HTTP/1.1 ") == 2
           and r.index(b"200 OK") < r.index(b"404 Not Found"), r[:120])
 
     # connection limit: idle connections beyond the limit are closed at once
-    idle = [socket.create_connection(("127.0.0.1", PORT), timeout=3) for _ in range(MAX_CONNECTIONS)]
-    try:
+    with contextlib.ExitStack() as idle:
+        for _ in range(MAX_CONNECTIONS):
+            idle.enter_context(socket.create_connection(("127.0.0.1", PORT), timeout=3))
         time.sleep(0.3)
-        extra = socket.create_connection(("127.0.0.1", PORT), timeout=3)
-        try:
-            extra.sendall(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-            got = extra.recv(100)
-        except OSError:
-            got = b""
-        finally:
-            extra.close()
+        with socket.create_connection(("127.0.0.1", PORT), timeout=3) as extra:
+            try:
+                extra.sendall(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                got = extra.recv(100)
+            except OSError:
+                got = b""
         check(f"connection {MAX_CONNECTIONS + 1} is closed without an answer", got == b"", got)
-    finally:
-        for s in idle:
-            s.close()
     wait_until(lambda: request("GET", "/status")[0] == 200, "connections accepted again")
     check("connections accepted again after the others closed", True)
 
     # header timeout: closes a connection with an incomplete head and an idle keep-alive connection
-    partial = socket.create_connection(("127.0.0.1", PORT), timeout=HEADER_READ_TIMEOUT + 5)
-    partial.sendall(b"GET /status HTTP/1.1\r\n")
-    kept = socket.create_connection(("127.0.0.1", PORT), timeout=HEADER_READ_TIMEOUT + 5)
-    kept.sendall(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-    t0 = time.monotonic()
-    try:
+    with (
+        socket.create_connection(("127.0.0.1", PORT), timeout=HEADER_READ_TIMEOUT + 5) as partial,
+        socket.create_connection(("127.0.0.1", PORT), timeout=HEADER_READ_TIMEOUT + 5) as kept,
+    ):
+        partial.sendall(b"GET /status HTTP/1.1\r\n")
+        kept.sendall(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        t0 = time.monotonic()
         first = kept.recv(65536)
         check("idle test: first answer", status_line(first) == 200, first[:40])
         closed = [s.recv(100) == b"" for s in (partial, kept)]
         took = time.monotonic() - t0
         check("incomplete head and idle connection closed after the header timeout", all(closed)
               and HEADER_READ_TIMEOUT - 1 <= took <= HEADER_READ_TIMEOUT + 3, (closed, round(took, 1)))
-    finally:
-        partial.close()
-        kept.close()
 
 
 def run_tests(fake, mcp_binary):
@@ -643,7 +639,8 @@ def run_tests(fake, mcp_binary):
     check("framebuffers equal after alpha image", fake.fb == on_panel(daemon_fb()))
     check("status power on", request("GET", "/status")[1]["power"] == "on")
 
-    # same image again: alpha blending over itself changes the translucent half only
+    # the opaque version of the image: the first post changes only the translucent half,
+    # the second one changes nothing
     s, r = request("POST", "/image?x=10&y=20&w=40&h=30", png(img.convert("RGB")), {"Content-Type": "image/png"})
     s, r = request("POST", "/image?x=10&y=20&w=40&h=30", png(img.convert("RGB")), {"Content-Type": "image/png"})
     check("unchanged image sends nothing", s == 200 and r["flush"]["rects"] == 0 and r["flush"]["bytes"] == 0, r)
@@ -663,12 +660,12 @@ def run_tests(fake, mcp_binary):
     check("jpeg 200", s == 200 and r["flushed"], (s, r))
     check("framebuffers equal after jpeg", fake.fb == on_panel(daemon_fb()))
 
-    # colour 0x776E: bytes 6E 77, i.e. SET_BRIGHTNESS after a one-byte shift (issue #9)
+    # color 0x776E: bytes 6E 77, i.e. SET_BRIGHTNESS after a one-byte shift (issue #9)
     s, r = request("POST", "/fill", json.dumps({"x": 0, "y": 200, "w": 8, "h": 8, "color": "70ec70"}),
                    {"Content-Type": "application/json"})
     i = 200 * W
-    check("command-code colour: stored exactly", s == 200 and daemon_fb()[i] == 0x776E, (s, r))
-    check("command-code colour: sent with blue one step up", fake.fb[i] == 0x776F, hex(fake.fb[i]))
+    check("command-code color: stored exactly", s == 200 and daemon_fb()[i] == 0x776E, (s, r))
+    check("command-code color: sent with blue one step up", fake.fb[i] == 0x776F, hex(fake.fb[i]))
 
     # wait=0
     s, r = request("POST", "/image?x=0&y=0&w=1&h=1&wait=0", png(Image.new("RGB", (1, 1), (1, 2, 3))),
@@ -701,7 +698,8 @@ def run_tests(fake, mcp_binary):
         ("not an image", request("POST", "/image?x=0&y=0&w=2&h=2", b"hello", pngh)[0], 415),
         ("gif body", request("POST", "/image?x=0&y=0&w=2&h=2", b"GIF89a.....", pngh)[0], 415),
         ("wrong content type", request("POST", "/image?x=0&y=0&w=2&h=2", tiny, {"Content-Type": "text/plain"})[0], 415),
-        ("json without content type", request("POST", "/power", '{"on": true}', {"Content-Type": "text/plain"})[0], 415),
+        ("json without content type",
+         request("POST", "/power", '{"on": true}', {"Content-Type": "text/plain"})[0], 415),
         ("bad json", post_json("/power", {"on": 1})[0], 400),
         ("unknown json field", post_json("/power", {"on": True, "x": 1})[0], 400),
         ("brightness > 100", post_json("/brightness", {"level": 101})[0], 400),
@@ -738,10 +736,10 @@ def run_tests(fake, mcp_binary):
     fake.fb = [0] * (W * H)
     fake.plug()
     wait_until(connected, "reconnect")
-    wait_until(lambda: "ON" in [e for e in fake.events], "screen on after reconnect")
+    wait_until(lambda: "ON" in fake.events, "screen on after reconnect")
     ev = fake.take_events()
-    check("reconnect: init, full redraw, ON, brightness", ev[:3] == ["HELLO", ("ORIENTATION", 0, 320, 480), "OFF"] and ("BITMAP", 0, 0, 320, 480) in ev
-          and ev[-2] == "ON" and ev[-1][0] == "BRIGHTNESS", ev)
+    check("reconnect: init, full redraw, ON, brightness", ev[:3] == ["HELLO", ("ORIENTATION", 0, 320, 480), "OFF"]
+          and ("BITMAP", 0, 0, 320, 480) in ev and ev[-2] == "ON" and ev[-1][0] == "BRIGHTNESS", ev)
     after = daemon_fb()
     check("framebuffers equal after reconnect", fake.fb == on_panel(after))
     check("change made while disconnected is shown", after != before)
