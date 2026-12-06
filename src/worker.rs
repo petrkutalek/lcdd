@@ -407,7 +407,8 @@ impl Worker {
         for (r, px) in pieces {
             payload.clear();
             for p in px {
-                payload.extend_from_slice(&p.to_le_bytes());
+                // no pixel byte may look like a command code (proto::wire_pixel, issue #9)
+                payload.extend_from_slice(&proto::wire_pixel(*p));
             }
             // header in its own write(), payload in chunks, as the Python implementation does
             port.write_all(&r.bitmap_header())?;

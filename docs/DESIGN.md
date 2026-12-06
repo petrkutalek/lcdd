@@ -44,7 +44,7 @@
 | Panel | 320×480 IPS, RGB565 |
 | Interface | USB CDC ACM (`/dev/ttyACM*`), VID `0x1a86`, PID `0x5722`, serial `USB35INCHIPSV2` |
 | Identification | HELLO reply `01 01 01 01 01 01`, i.e. sub-revision `USBMONITOR_3_5` |
-| Line settings | 115200 Bd, 8N1, RTS/CTS (as in the Python implementation) |
+| Line settings | 115200 Bd, 8N1, no hardware flow control |
 
 With CDC ACM the baud rate set on the host does not limit throughput: data travels as USB bulk transfers. The real throughput is limited by the device firmware and is measured with `lcdd bench`.
 
@@ -91,6 +91,7 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 6. **Orientation and throughput:** the amount of data is the same in every orientation (`w·h·2` bytes plus 6 bytes of header). Measured: 246.9 kB/s in portrait and 246.0 kB/s in landscape, no difference (§10.2).
 7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the orientation before `SCREEN_OFF` at init, and brightness only while the screen is on.
 8. **Unused commands.** The Python code also defines CLEAR (white, portrait only), TO_BLACK (untested) and SET_MIRROR. DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used. RESET is sent only on `POST /reset` (§4.7).
+9. **Lost bytes turn pixel data into commands** ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). Under sustained load the firmware loses bytes that USB has delivered and acknowledged; usbmon shows a correct stream from the host. The pixel counter of a bitmap then runs into the following bytes, and the firmware parses later pixel data as 6-byte commands, with the command code in byte 5 of each group. A captured case: one byte lost before a rectangle of colour `0x776E` (bytes `6E 77`) gave `SET_BRIGHTNESS` with values 278 and 477, and the display became much brighter. The protocol has no acknowledgement, so the loss cannot be detected. lcdd therefore sends no pixel byte equal to a command code (`proto::COMMAND_CODES`: the codes of §3.2, those of item 8, `DISPLAY_PIXELS`, `SET_MIRROR` (122) and the unnamed codes 40 and 41 of the Python implementation). In the high byte (`rrrrrggg`) red moves one step down, or up where that is not safe; in the low byte (`gggbbbbb`) blue moves at most two steps; green never changes (`proto::wire_pixel`). About 10 % of the RGB565 colours change (6 487 of 65 536); the desired FB, the panel FB and `GET /framebuffer` keep the exact values. On the display a changed colour takes the colour of a neighbouring step: in a ramp two or three neighbouring steps merge. Which steps merge depends on the other channel bits; with green 43 and red 0, blue steps 4–6 and 11–13 merge into one band each. Of the test patterns, `03_ramps` loses red step 5 (equal to step 4), and a few grays in `03_ramps`, `05_gamma` and `06_levels` move by one step; `17_command_codes` shows the effect (HW-TESTING §8.9, §8.14). A shifted bitmap can still be drawn wrong until its area changes again; header bytes are not changed, and firmware commands not listed in the Python implementation are not covered.
 
 ## 4. Architecture
 
@@ -107,7 +108,7 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 
 1. Wait on a `Condvar` until there is work: a new `write_gen`, a refresh, an invalid panel FB (after a (re)connect), or a power or brightness state that differs from what was last sent. While idle, check the port for hang-up once per second.
 2. Under the lock: note `write_gen`, the power state and the brightness, diff the desired FB against the panel FB, copy the pixels of the resulting rectangles (§5), unlock. The diff covers the whole screen (153 600 `u16` comparisons), so no dirty-region bookkeeping is needed. If the panel FB is invalid, every pixel counts as changed.
-3. Without the lock, send the flush in the order of §4.4: `SCREEN_OFF` if needed, the rectangles, `tcdrain()`, `SCREEN_ON` and brightness if needed, `tcdrain()`. Bitmaps are sent whatever the power state; the panel keeps pixels sent while it is off. HTTP handlers are never blocked for the duration of a serial transfer.
+3. Without the lock, send the flush in the order of §4.4: `SCREEN_OFF` if needed, the rectangles (pixel bytes that equal a command code replaced, §3.3 item 9), `tcdrain()`, `SCREEN_ON` and brightness if needed, `tcdrain()`. Bitmaps are sent whatever the power state; the panel keeps pixels sent while it is off. HTTP handlers are never blocked for the duration of a serial transfer.
 4. Update the panel FB, set `flushed_gen` to the noted `write_gen`, update the statistics and publish the flush in the flush log: a `tokio::sync::watch` channel holding the latest flushed generation and the reports of the last 16 flushes, each with the range of generations it carried. HTTP handlers waiting for a generation wake up and take the report of the flush that carried their change (§6.1). A write error instead marks the port as disconnected (§4.3).
 
 The worker sleeps on a `Condvar` because it is a std thread; the HTTP side never blocks on it. It only takes the `Mutex` for short updates of the desired FB and notifies the `Condvar`.
@@ -196,7 +197,7 @@ Stable device paths matter here: the device may come back as another `ttyACM` nu
 
 Use: the daemon cannot see when the panel content is wrong (§3.3 item 1). A reset gives a client or a sleep hook a way to bring the module to a known state without a replug, e.g. after a system resume, where turing-smart-screen-python reports corrupted content and lost orientation while the device stayed on USB (issues 591, 419, PR 1069).
 
-Risk: reports in turing-smart-screen-python say that a reset can leave some modules unusable until replugged. The Python program resets at every start unless `RESET_ON_STARTUP: false`, and its wiki recommends `false` for the Turing 3.5" with a separate mainboard. In issue 562 a rev. A module failed after about 30 minutes with the reset and ran 6 hours without it. In PR 1138 a reset at start left a unit ignoring drawing until it was replugged. lcdd therefore never resets on its own. Not yet tested on our module (HW-TESTING §8.14).
+Risk: reports in turing-smart-screen-python say that a reset can leave some modules unusable until replugged. The Python program resets at every start unless `RESET_ON_STARTUP: false`, and its wiki recommends `false` for the Turing 3.5" with a separate mainboard. In issue 562 a rev. A module failed after about 30 minutes with the reset and ran 6 hours without it. In PR 1138 a reset at start left a unit ignoring drawing until it was replugged. lcdd therefore never resets on its own. Not yet tested on our module (HW-TESTING §8.15).
 
 ## 5. Diff → rectangles
 
@@ -709,6 +710,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `assets/splash.svg`, `assets/splash.png` | splash screen source and the embedded PNG | done |
 | `tools/anim.py` | animation over the HTTP API, shows the bytes sent per frame | done, tested against the simulated display |
 | `tools/testpat.py`, `assets/testpat_rgb565/` | panel test patterns (exact RGB565) and their generator | done |
+| `tools/codeshift.py`, `assets/testpat_rgb565/17_command_codes_320x480.png` | test pattern for the command code replacement (§3.3 item 9), standard library only | done, model checked against `proto::wire_pixel` |
 | `assets/retention/`, `tools/retention_exercise.sh` | checkerboards for the image retention test and the black/white clearing script (HW-TESTING §8.12) | done, script tested against the simulated display |
 | `docs/hero.png` | README picture: rendering of the module with the splash screen | done |
 | `docs/API.md`, `docs/openapi.yaml` | HTTP API reference for client authors and LLMs; OpenAPI 3.1 | done, validated |
