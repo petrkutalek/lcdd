@@ -25,6 +25,10 @@ _lcdd()
             [[ -z $sub ]] && COMPREPLY=($(compgen -W 'off on first-image splash' -- "$cur"))
             return
             ;;
+        --on-exit)
+            [[ -z $sub ]] && COMPREPLY=($(compgen -W 'off keep' -- "$cur"))
+            return
+            ;;
         --background)
             return
             ;;
@@ -49,7 +53,7 @@ _lcdd()
             continue
         fi
         case ${words[i]} in
-            --listen | --brightness | --background | --initial-power)
+            --listen | --brightness | --background | --initial-power | --on-exit)
                 seen[${words[i]}]=1
                 skip=1
                 ;;
@@ -65,7 +69,7 @@ _lcdd()
 
     if [[ $cur == -* ]]; then
         local opts="--brightness" o
-        [[ -z $sub ]] && opts+=" --listen --background --initial-power"
+        [[ -z $sub ]] && opts+=" --listen --background --initial-power --on-exit"
         local avail=""
         for o in $opts; do
             [[ -z ${seen[$o]-} ]] && avail+=" $o"

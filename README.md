@@ -116,6 +116,7 @@ lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 | `--brightness 0..100` | `50` | brightness after start |
 | `--background RRGGBB` | `000000` | initial framebuffer color |
 | `--initial-power MODE` | `first-image` | power after start: `off`, `on`, `first-image` (off until the first `/image` or `/fill` is drawn) or `splash` (on with the built-in splash screen) |
+| `--on-exit MODE` | `off` | power when the daemon stops on `SIGTERM` or `SIGINT`: `off` (finish the transfer in progress, switch the screen and backlight off) or `keep` (leave the last content on) |
 
 The same reference, with exit codes, is in the man pages `lcdd(8)` and `lcdd-mcp(1)` ([contrib/man/](contrib/man/), see [Install](#install)).
 
@@ -361,6 +362,7 @@ The HTTP API has **no authentication and no TLS**. With this unit, every host in
 - `After=network.target` makes systemd stop the daemon before the network at shutdown, so open connections are closed by the daemon. `network-online.target` is not needed: binding `0.0.0.0` works before any interface is configured. With `--listen` on a specific LAN address the bind fails until that address exists; the daemon then exits and `Restart=always` retries it every 2 s.
 - `WantedBy=` the device unit makes systemd start the service when the display appears, at boot or on plug-in. It is not started with `multi-user.target`.
 - Unplugging does not stop the service. The daemon keeps running and reopens the device after a replug.
+- `systemctl stop`, a restart and the shutdown of the computer send `SIGTERM`. With the default `--on-exit off` the daemon then switches the screen off and exits with status 0, within about 4 s at most (requests in progress get 1 s, a full frame in progress is completed). Many computers keep USB powered while off (standby power), so without this the display would stay lit with its last content.
 - `Restart=always` with `RestartSec=2` restarts the daemon if the process exits.
 
 ### After a system resume
@@ -374,7 +376,7 @@ If the display shows wrong content after suspend or hibernation while the daemon
 exit 0
 ```
 
-`POST /reset` is not sent automatically, because some modules ignore drawing after a reset until they are replugged ([docs/DESIGN.md §4.6](docs/DESIGN.md#46-reset)).
+`POST /reset` is not sent automatically, because some modules ignore drawing after a reset until they are replugged ([docs/DESIGN.md §4.7](docs/DESIGN.md#47-reset)).
 
 ### Sandbox
 
