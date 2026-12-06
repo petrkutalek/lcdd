@@ -15,6 +15,7 @@ pub const HELLO_USBMONITOR_3_5: [u8; 6] = [0x01; 6];
 
 mod cmd {
     pub const HELLO: u8 = 69;
+    pub const RESET: u8 = 101;
     pub const SCREEN_OFF: u8 = 108;
     pub const SCREEN_ON: u8 = 109;
     pub const SET_BRIGHTNESS: u8 = 110;
@@ -113,6 +114,11 @@ pub fn hello() -> [u8; 6] {
     [cmd::HELLO; 6]
 }
 
+/// Restarts the device; it disconnects from USB and enumerates again.
+pub fn reset() -> [u8; 6] {
+    header(cmd::RESET, 0, 0, 0, 0)
+}
+
 pub fn screen_off() -> [u8; 6] {
     header(cmd::SCREEN_OFF, 0, 0, 0, 0)
 }
@@ -178,6 +184,7 @@ mod tests {
         assert_eq!(hello(), [0x45; 6]);
         assert_eq!(screen_off(), [0, 0, 0, 0, 0, 0x6C]);
         assert_eq!(screen_on(), [0, 0, 0, 0, 0, 0x6D]);
+        assert_eq!(reset(), [0, 0, 0, 0, 0, 0x65]);
     }
 
     #[test]

@@ -65,6 +65,7 @@ A client that sends updates regularly should keep one connection open and send o
 | `POST` | `/image` | draw a PNG or JPEG image into a rectangle |
 | `POST` | `/fill` | fill a rectangle with one color |
 | `POST` | `/refresh` | resend the whole content to the device |
+| `POST` | `/reset` | restart the device, then redraw everything |
 
 Any other path gives `404`. A known path with another method gives `405` with an `Allow` header.
 
@@ -86,6 +87,7 @@ Response `200`, `application/json`:
     "commands": 30,
     "bytes": 401234,
     "connects": 1,
+    "resets": 0,
     "last_flush": {"rects": 1, "bytes": 2406, "ms": 10}
   }
 }
@@ -103,6 +105,7 @@ Response `200`, `application/json`:
 | `stats.commands` | integer | number of device commands sent |
 | `stats.bytes` | integer | bytes sent to the device |
 | `stats.connects` | integer | successful (re)connects to the device |
+| `stats.resets` | integer | RESET commands sent to the device (`POST /reset`) |
 | `stats.last_flush` | object | the most recent transfer, see *Flush report* in §3.5 |
 
 ### 3.2 `GET /framebuffer`
@@ -149,7 +152,7 @@ Query parameters:
 | `y` | yes | integer | top edge, 0..479 |
 | `w` | yes | integer | width, at least 1, `x + w ≤ 320` |
 | `h` | yes | integer | height, at least 1, `y + h ≤ 480` |
-| `wait` | no | `0` or `1` | default `1`; see §3.8 |
+| `wait` | no | `0` or `1` | default `1`; see §3.9 |
 
 Body: the raw bytes of a PNG or JPEG file, with `Content-Type: image/png` or `image/jpeg`. The file type is detected from the content; the two content types are interchangeable.
 
@@ -208,13 +211,21 @@ Query parameter: `wait` (optional, `0` or `1`, default `1`).
 
 Response: draw result, `200` or `202`.
 
-### 3.8 `wait`
+### 3.8 `POST /reset`
+
+Sends the RESET command. The device restarts, disconnects from USB and enumerates again, which takes a few seconds. The daemon reopens it, initializes it and redraws the whole content with the current power state and brightness, as after an unplug. No body. Use it when the panel shows wrong content that `/refresh` does not fix, or after a system resume (see the README). Some modules ignore drawing after a reset until they are replugged (DESIGN §4.6), so do not send it routinely.
+
+Query parameter: `wait` (optional, `0` or `1`, default `1`). With `wait=1` the response comes after the redraw, at most after 15 s (else `503`). If the device is not connected, nothing is sent: the next connect initializes it anyway.
+
+Response: draw result, `200` or `202`. The flush report is that of the redraw (`rects: 1`, `bytes: 307206`, plus 12 B if the screen is on).
+
+### 3.9 `wait`
 
 | | `wait=1` (default) | `wait=0` |
 |---|---|---|
 | Response | after the change has been sent to the device | immediately |
 | Status code | `200` | `202` |
-| Device disconnected | `503` after 5 s | `202` |
+| Device disconnected | `503` after 5 s (`/reset`: 15 s) | `202` |
 | Use for | normal updates; natural flow control | fire-and-forget updates at a high rate |
 
 With `wait=0`, rapid updates of the same area are merged: only the latest content is sent. In both modes the change is kept in memory and drawn as soon as the device is available.
@@ -236,7 +247,7 @@ With `wait=0`, rapid updates of the same area are merged: only the latest conten
 | `415` | wrong `Content-Type`, or the image is neither PNG nor JPEG | – |
 | `422` | image cannot be decoded, or its size is not `w`×`h` | render the image at exactly `w`×`h` |
 | `431` | request line and headers larger than 16 KiB (no JSON body) | send fewer or shorter headers |
-| `503` | the change is stored but could not be sent within 5 s (device unplugged or busy) | retry later or check `GET /status` (`connected`); the change is drawn after reconnect anyway |
+| `503` | the change is stored but could not be sent within 5 s (`/reset`: 15 s; device unplugged or busy) | retry later or check `GET /status` (`connected`); the change is drawn after reconnect anyway |
 
 ## 5. Client guidelines
 

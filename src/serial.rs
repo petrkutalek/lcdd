@@ -8,8 +8,8 @@ use std::path::Path;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::termios::{
-    ControlModes, OptionalActions, QueueSelector, SpecialCodeIndex, ioctl_tiocexcl, tcdrain, tcflush, tcgetattr,
-    tcsetattr,
+    ControlModes, OptionalActions, QueueSelector, SpecialCodeIndex, ioctl_tiocexcl, ioctl_tiocnxcl, tcdrain, tcflush,
+    tcgetattr, tcsetattr,
 };
 
 /// Nominal baud rate used by the Python implementation (irrelevant for CDC ACM throughput).
@@ -95,5 +95,16 @@ impl Port {
             Ok(_) => fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL),
             Err(_) => true,
         }
+    }
+}
+
+impl Drop for Port {
+    /// Releases the exclusive mode before the descriptor is closed. The flag belongs to the
+    /// tty, not to the descriptor: where the tty outlives the close (a pty whose master
+    /// stays open, a device that does not leave USB), a later open() by the same
+    /// unprivileged daemon would otherwise fail with EBUSY.
+    fn drop(&mut self) {
+        // fails only if the device is already gone, and then there is nothing to release
+        let _ = ioctl_tiocnxcl(&self.file);
     }
 }

@@ -200,6 +200,10 @@ where
             let wait = Query::parse(query, &["wait"])?.wait()?;
             accepted(service.refresh(wait).await, wait)
         }
+        "/reset" => {
+            let wait = Query::parse(query, &["wait"])?.wait()?;
+            accepted(service.reset(wait).await, wait)
+        }
         _ => unreachable!("allowed_method covers every path"),
     }
 }
@@ -209,7 +213,7 @@ where
 fn allowed_method(path: &str) -> Option<(Method, &'static str)> {
     match path {
         "/status" | "/framebuffer" => Some((Method::GET, "GET")),
-        "/power" | "/brightness" | "/image" | "/fill" | "/refresh" => Some((Method::POST, "POST")),
+        "/power" | "/brightness" | "/image" | "/fill" | "/refresh" | "/reset" => Some((Method::POST, "POST")),
         _ => None,
     }
 }
