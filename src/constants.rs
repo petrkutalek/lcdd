@@ -42,6 +42,14 @@ pub const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the worker checks the port for hang-up while idle, and retries opening it.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Default of `--reassert`: how often the power state and the brightness are sent again.
+/// The protocol cannot read them back, and under heavy use the device was seen switched
+/// off while the daemon believed it was on (issue #9). 12 B per interval.
+pub const REASSERT_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Largest accepted `--reassert` value, in seconds.
+pub const MAX_REASSERT_SECS: u64 = 3600;
+
 /// Splash screen for `--initial-power splash`: exactly DISPLAY in size, embedded at build
 /// time so the daemon needs no file access. Source: assets/splash.svg.
 pub const SPLASH_PNG: &[u8] = include_bytes!("../assets/splash.png");

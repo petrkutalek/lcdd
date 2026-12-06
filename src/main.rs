@@ -74,6 +74,6 @@ fn daemon(a: DaemonArgs) -> std::io::Result<()> {
     let service = Arc::new(service::Service::new(Arc::clone(&shared)));
 
     // the worker runs for the life of the process (see worker::spawn)
-    let _worker = worker::spawn(shared, a.device.clone());
+    let _worker = worker::spawn(shared, a.device.clone(), a.reassert);
     http::serve(service, a.listen)
 }
