@@ -38,7 +38,7 @@ The technical analysis, protocol description and diagrams are in [docs/DESIGN.md
 
 ## Status
 
-Version 2.0.0, see [CHANGELOG.md](CHANGELOG.md). `lcdd --version` and `lcdd-mcp --version` print it.
+Version 2.1.0, see [CHANGELOG.md](CHANGELOG.md). `lcdd --version` and `lcdd-mcp --version` print it.
 
 | Part | State |
 |---|---|
@@ -69,12 +69,12 @@ The binaries are `target/release/lcdd` (daemon; with `hw-tests` also bench and p
 
 ### Prebuilt binaries
 
-Every version tag (`v2.0.0`, …) builds a GitHub release with static binaries (musl, no runtime dependencies) for `amd64` (x86_64), `arm64` (AArch64, e.g. Raspberry Pi OS 64-bit) and `armv7` (32-bit ARM with hard float, e.g. Raspberry Pi OS 32-bit): `lcdd-VERSION-linux-ARCH.tar.gz` with `lcdd`, `lcdd-mcp`, the unit file, the man pages (`man/`) and the bash completions (`bash-completion/`), and a SHA-256 checksum. The workflow is [.github/workflows/release.yml](.github/workflows/release.yml); it also runs the lints, unit tests and the end-to-end test. These builds do not include `hw-tests`.
+Every version tag (`v2.1.0`, …) builds a GitHub release with static binaries (musl, no runtime dependencies) for `amd64` (x86_64), `arm64` (AArch64, e.g. Raspberry Pi OS 64-bit) and `armv7` (32-bit ARM with hard float, e.g. Raspberry Pi OS 32-bit): `lcdd-VERSION-linux-ARCH.tar.gz` with `lcdd`, `lcdd-mcp`, the unit file, the man pages (`man/`) and the bash completions (`bash-completion/`), and a SHA-256 checksum. The workflow is [.github/workflows/release.yml](.github/workflows/release.yml); it also runs the lints, unit tests and the end-to-end test. These builds do not include `hw-tests`.
 
 To publish a release, set the version in `Cargo.toml` and in the `.TH` lines of both man pages (`cargo test` checks that they match), add its section to `CHANGELOG.md`, then:
 
 ```bash
-git tag v2.0.0 && git push origin v2.0.0
+git tag v2.1.0 && git push origin v2.1.0
 ```
 
 ### Install

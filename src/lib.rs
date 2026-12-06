@@ -20,7 +20,7 @@ pub mod signal;
 pub mod worker;
 
 /// Version for `--version`: the crate version and the short git commit hash of the build,
-/// e.g. `2.0.0 (b293799)`; only the crate version when the hash is unknown (build.rs).
+/// e.g. `2.1.0 (b293799)`; only the crate version when the hash is unknown (build.rs).
 pub fn version() -> String {
     match env!("LCDD_GIT_HASH") {
         "" => env!("CARGO_PKG_VERSION").to_owned(),
