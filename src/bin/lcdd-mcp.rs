@@ -51,7 +51,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Command::Version) => {
-            println!("lcdd-mcp {}", env!("CARGO_PKG_VERSION"));
+            println!("lcdd-mcp {}", lcdd::version());
             return ExitCode::SUCCESS;
         }
         Err(e) => {
