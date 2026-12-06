@@ -13,6 +13,7 @@ use tokio::sync::watch;
 
 use crate::constants::{
     BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, FLUSH_HISTORY, MAX_RECTS, ORIENTATION, POLL_INTERVAL,
+    RESET_HANGUP_TIMEOUT,
 };
 use crate::diff::diff;
 use crate::fb::Framebuffer;
@@ -42,7 +43,24 @@ pub struct Stats {
     pub commands: u64,
     pub bytes: u64,
     pub connects: u64,
+    /// RESET commands sent (`POST /reset`). Defaults to 0 when missing, so a newer
+    /// `lcdd-mcp` reads the status of an older daemon.
+    #[serde(default)]
+    pub resets: u64,
     pub last_flush: FlushReport,
+}
+
+/// Whether the daemon is stopping (SIGTERM, SIGINT); see `Shared::stop`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lifecycle {
+    Running,
+    /// The worker finishes the flush in progress, sends SCREEN_OFF if `screen_off`,
+    /// closes the port and sends nothing more.
+    Stopping {
+        screen_off: bool,
+    },
+    /// The worker has finished; the port is closed.
+    Stopped,
 }
 
 pub struct State {
@@ -56,9 +74,13 @@ pub struct State {
     pub brightness: u8,
     /// Forget what the panel shows and send everything again.
     pub refresh: bool,
+    /// Send RESET: the device leaves USB and enumerates again; the worker reconnects and
+    /// redraws everything. Cleared without sending when the worker (re)connects anyway.
+    pub reset: bool,
     pub connected: bool,
     pub sub_revision: Option<&'static str>,
     pub stats: Stats,
+    pub lifecycle: Lifecycle,
 }
 
 impl State {
@@ -71,9 +93,11 @@ impl State {
             power,
             brightness,
             refresh: false,
+            reset: false,
             connected: false,
             sub_revision: None,
             stats: Stats::default(),
+            lifecycle: Lifecycle::Running,
         }
     }
 }
@@ -149,11 +173,31 @@ impl Shared {
         self.flushes.subscribe()
     }
 
+    /// Asks the worker to stop and waits up to `timeout` until it has. The worker completes
+    /// the flush in progress, so no bitmap is cut off, then sends SCREEN_OFF if
+    /// `screen_off` and the screen is on. Returns false if the worker did not finish in
+    /// time, e.g. because a write to the device blocks.
+    pub fn stop(&self, screen_off: bool, timeout: Duration) -> bool {
+        let mut st = self.lock();
+        if st.lifecycle == Lifecycle::Running {
+            st.lifecycle = Lifecycle::Stopping { screen_off };
+        }
+        self.cv.notify_all();
+        let (st, _) = self
+            .cv
+            .wait_timeout_while(st, timeout, |st| st.lifecycle != Lifecycle::Stopped)
+            .unwrap_or_else(|e| e.into_inner());
+        st.lifecycle == Lifecycle::Stopped
+    }
+
     /// Publishes a flush that carried the generations `from + 1 ..= to`.
     pub(crate) fn publish_flush(&self, from: u64, to: u64, report: FlushReport) {
         self.flushes.send_modify(|log| log.record(from, to, report));
     }
 }
+
+/// How often the worker checks for the hang-up after RESET.
+const RESET_POLL: Duration = Duration::from_millis(20);
 
 struct Worker {
     shared: Arc<Shared>,
@@ -168,9 +212,9 @@ struct Worker {
     last_open_error: Option<String>,
 }
 
-/// Starts the serial worker. It runs for the life of the process; if it panics, the
-/// process exits with status 1 (requests could not be served without it), so a service
-/// manager can restart the daemon.
+/// Starts the serial worker. It runs until `Shared::stop`; if it panics, the process
+/// exits with status 1 (requests could not be served without it), so a service manager
+/// can restart the daemon.
 pub fn spawn(shared: Arc<Shared>, device: PathBuf) -> thread::JoinHandle<()> {
     let mut w = Worker {
         shared,
@@ -186,25 +230,36 @@ pub fn spawn(shared: Arc<Shared>, device: PathBuf) -> thread::JoinHandle<()> {
         .name("serial".into())
         .spawn(move || {
             // the panic message has already been printed by the default hook
-            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-                loop {
-                    w.step();
-                }
-            }));
-            eprintln!("lcdd: serial worker failed; exiting");
-            process::exit(1);
+            let result = panic::catch_unwind(AssertUnwindSafe(|| while w.step() {}));
+            if result.is_err() {
+                eprintln!("lcdd: serial worker failed; exiting");
+                process::exit(1);
+            }
         })
         .expect("spawn serial worker")
 }
 
 impl Worker {
-    fn step(&mut self) {
-        if self.port.is_none() && !self.connect() {
-            thread::sleep(POLL_INTERVAL);
-            return;
+    /// One round of work. Returns false once the worker has stopped.
+    fn step(&mut self) -> bool {
+        let shared = Arc::clone(&self.shared);
+        // copied out first: the lock must not be held while stopping
+        let lifecycle = shared.lock().lifecycle;
+        if let Lifecycle::Stopping { screen_off } = lifecycle {
+            self.stop(screen_off);
+            return false;
         }
 
-        let shared = Arc::clone(&self.shared);
+        if self.port.is_none() && !self.connect() {
+            // retry after POLL_INTERVAL; only a stop request ends the wait early
+            let st = shared.lock();
+            let _ = shared
+                .cv
+                .wait_timeout_while(st, POLL_INTERVAL, |st| st.lifecycle == Lifecycle::Running)
+                .unwrap_or_else(|e| e.into_inner());
+            return true;
+        }
+
         let mut st = shared.lock();
         while !self.has_work(&st) {
             let (guard, timeout) = shared.cv.wait_timeout(st, POLL_INTERVAL).unwrap_or_else(|e| e.into_inner());
@@ -214,8 +269,19 @@ impl Worker {
                 if self.port.as_ref().is_some_and(Port::hung_up) {
                     self.disconnect("device hung up");
                 }
-                return;
+                return true;
             }
+        }
+        if st.lifecycle != Lifecycle::Running {
+            // handled at the start of the next step
+            return true;
+        }
+
+        if st.reset {
+            st.reset = false;
+            drop(st);
+            self.reset_device();
+            return true;
         }
 
         // snapshot under the lock, send without it
@@ -253,11 +319,63 @@ impl Worker {
             }
             Err(e) => self.disconnect(&format!("write failed: {e}")),
         }
+        true
+    }
+
+    /// Final step: SCREEN_OFF if asked for and the screen is on, then close the port.
+    /// Nothing is sent after SCREEN_OFF, so the backlight goes off as well (§10.5 of
+    /// docs/DESIGN.md: brightness is only ever sent while the screen is on).
+    fn stop(&mut self, screen_off: bool) {
+        if let Some(port) = self.port.as_mut()
+            && screen_off
+            && self.applied_on != Some(false)
+        {
+            match port.write_all(&proto::screen_off()).and_then(|()| port.drain()) {
+                Ok(()) => eprintln!("lcdd: screen switched off"),
+                Err(e) => eprintln!("lcdd: {}: cannot switch the screen off: {e}", self.device.display()),
+            }
+        }
+        self.port = None;
+        let mut st = self.shared.lock();
+        st.lifecycle = Lifecycle::Stopped;
+        st.connected = false;
+        drop(st);
+        // wakes `Shared::stop`
+        self.shared.cv.notify_all();
+    }
+
+    /// Sends RESET, waits until the device has left USB, and closes the port. The normal
+    /// reconnect then runs INIT and redraws the full frame; the flush that does it carries
+    /// the change that asked for the reset. A device that does not leave USB within
+    /// `RESET_HANGUP_TIMEOUT` is reopened all the same.
+    fn reset_device(&mut self) {
+        let port = self.port.as_mut().expect("connected");
+        if let Err(e) = port.write_all(&proto::reset()).and_then(|()| port.drain()) {
+            self.disconnect(&format!("write failed: {e}"));
+            return;
+        }
+        let sent = Instant::now();
+        // a stop request ends the wait: the daemon should not exceed STOP_TIMEOUT for it
+        while !port.hung_up()
+            && sent.elapsed() < RESET_HANGUP_TIMEOUT
+            && self.shared.lock().lifecycle == Lifecycle::Running
+        {
+            thread::sleep(RESET_POLL);
+        }
+        let reason = if port.hung_up() {
+            format!("reset sent, device left USB after {} ms", sent.elapsed().as_millis())
+        } else {
+            format!("reset sent, device still present after {} s", RESET_HANGUP_TIMEOUT.as_secs())
+        };
+        self.shared.lock().stats.resets += 1;
+        self.disconnect(&reason);
     }
 
     fn has_work(&self, st: &State) -> bool {
-        st.write_gen != st.flushed_gen
+        st.lifecycle != Lifecycle::Running
+            || st.write_gen != st.flushed_gen
             || st.refresh
+            || st.reset
             // after (re)connect: draw the full frame, also while the screen is off
             || !self.panel_valid
             || self.applied_on != Some(st.power == Power::On)
@@ -349,6 +467,8 @@ impl Worker {
         self.applied_brightness = None;
 
         let mut st = self.shared.lock();
+        // INIT and the full redraw after this connect do what a reset would
+        st.reset = false;
         st.connected = true;
         st.sub_revision = sub_revision;
         st.stats.connects += 1;
@@ -419,6 +539,21 @@ mod tests {
         assert_eq!(log.report_for(4).rects, 2);
         assert_eq!(log.report_for(5).rects, 3);
         assert_eq!(log.report_for(9).rects, 3);
+    }
+
+    #[test]
+    fn stop_without_device_returns_at_once() {
+        let shared = Arc::new(Shared::new(State::new(Framebuffer::new(DISPLAY.0, DISPLAY.1, 0), Power::On, 50)));
+        let worker = spawn(Arc::clone(&shared), PathBuf::from("/nonexistent/lcdd-test"));
+        // the worker is waiting to retry the open; the stop request ends the wait
+        thread::sleep(Duration::from_millis(50));
+        let t0 = Instant::now();
+        assert!(shared.stop(true, Duration::from_secs(5)));
+        assert!(t0.elapsed() < POLL_INTERVAL / 2, "{:?}", t0.elapsed());
+        assert_eq!(shared.lock().lifecycle, Lifecycle::Stopped);
+        worker.join().expect("worker thread ends");
+        // a second stop finds the worker stopped
+        assert!(shared.stop(true, Duration::ZERO));
     }
 
     #[test]

@@ -4,6 +4,9 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 
 ## Unreleased
 
+- `--on-exit off|keep` (default `off`): on `SIGTERM` or `SIGINT` the daemon completes the transfer in progress, switches the screen off, backlight included, and exits with status 0. Before, it ended at once and the display stayed lit with its last content. `--on-exit keep` keeps that behavior apart from the exit status.
+- `POST /reset[?wait=0]`: sends RESET to the device. The device restarts and enumerates again; the daemon reconnects, initializes it and redraws the whole content with the current power state and brightness. `wait=1` waits up to 15 s for the redraw. New status field `stats.resets`.
+- The daemon releases the exclusive mode of the serial port (`TIOCNXCL`) before closing it. Before, reopening a tty that outlived the close failed with `EBUSY` for an unprivileged daemon, so it could not reconnect.
 - Serial port: no hardware flow control; RTS/CTS is cleared when the port is opened.
 - Pixel bytes equal to a device command code are sent with red one step or blue up to two steps away, so pixel data the firmware parses as commands after losing bytes cannot switch the display off or change its brightness ([#9](https://github.com/petrkutalek/lcdd/issues/9)). `GET /framebuffer` keeps the exact colours.
 - Payload chunk size is checked at compile time to be a multiple of the 64-byte USB packet; `docs/DESIGN.md` §3.3 describes the per-packet processing reported in turing-smart-screen-python PR #1138.

@@ -19,6 +19,9 @@ options:
                            on           on at once, showing the background
                            first-image  off until the first /image or /fill is drawn
                            splash       on with the built-in splash screen
+  --on-exit MODE         display power when the daemon stops (default off)
+                           off          switch the screen off on SIGTERM or SIGINT
+                           keep         leave the last content on
   --help                 show this help
   --version              show the version
 
@@ -35,6 +38,13 @@ pub enum InitialPower {
     Splash,
 }
 
+/// What the daemon does with the display when it stops (SIGTERM, SIGINT).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnExit {
+    Off,
+    Keep,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct DaemonArgs {
     pub device: PathBuf,
@@ -42,6 +52,7 @@ pub struct DaemonArgs {
     pub brightness: u8,
     pub background: (u8, u8, u8),
     pub initial_power: InitialPower,
+    pub on_exit: OnExit,
 }
 
 /// Arguments of the hardware tools (`bench`, `probe`).
@@ -84,6 +95,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     let mut brightness: Option<u8> = None;
     let mut background: Option<(u8, u8, u8)> = None;
     let mut initial_power: Option<InitialPower> = None;
+    let mut on_exit: Option<OnExit> = None;
 
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -107,6 +119,15 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 };
                 set(&mut initial_power, &arg, mode)?
             }
+            "--on-exit" if daemon => {
+                let v = value(&mut it, &arg)?;
+                let mode = match v.as_str() {
+                    "off" => OnExit::Off,
+                    "keep" => OnExit::Keep,
+                    _ => return Err(format!("--on-exit: expected off|keep, got '{v}'")),
+                };
+                set(&mut on_exit, &arg, mode)?
+            }
             s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
             _ => {
                 if device.is_some() {
@@ -128,6 +149,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             brightness,
             background: background.unwrap_or((0, 0, 0)),
             initial_power: initial_power.unwrap_or(InitialPower::FirstImage),
+            on_exit: on_exit.unwrap_or(OnExit::Off),
         }),
     })
 }
@@ -176,6 +198,7 @@ mod tests {
                 brightness: 50,
                 background: (0, 0, 0),
                 initial_power: InitialPower::FirstImage,
+                on_exit: OnExit::Off,
             })
         );
     }
@@ -191,6 +214,8 @@ mod tests {
             "ff8000",
             "--initial-power",
             "off",
+            "--on-exit",
+            "keep",
             "/dev/x",
         ])
         .unwrap();
@@ -199,6 +224,7 @@ mod tests {
         assert_eq!(d.brightness, 100);
         assert_eq!(d.background, (255, 128, 0));
         assert_eq!(d.initial_power, InitialPower::Off);
+        assert_eq!(d.on_exit, OnExit::Keep);
     }
 
     #[test]
@@ -213,6 +239,17 @@ mod tests {
             assert_eq!(d.initial_power, want);
         }
         assert!(p(&["--initial-power", "maybe", "/a"]).is_err());
+    }
+
+    #[test]
+    fn on_exit_values() {
+        for (v, want) in [("off", OnExit::Off), ("keep", OnExit::Keep)] {
+            let Command::Daemon(d) = p(&["--on-exit", v, "/a"]).unwrap() else { panic!() };
+            assert_eq!(d.on_exit, want);
+        }
+        assert!(p(&["--on-exit", "on", "/a"]).is_err());
+        assert!(p(&["--on-exit", "off", "--on-exit", "keep", "/a"]).is_err());
+        assert!(p(&["bench", "--on-exit", "off", "/dev/x"]).is_err());
     }
 
     #[test]
@@ -270,6 +307,9 @@ mod tests {
             assert!(man.contains(&format!(".B {}\n", mode.replace('-', "\\-"))), "{mode} not in lcdd.8");
         }
         assert!(completion.contains("'off on first-image splash'"), "power modes in the bash completion");
+        // "off" is checked with the power modes above
+        assert!(man.contains(".B keep\n"), "keep not in lcdd.8");
+        assert!(completion.contains("'off keep'"), "exit modes in the bash completion");
         for sub in ["bench", "probe"] {
             assert!(man.contains(&format!(".B {sub}\n")), "{sub} not in lcdd.8");
             assert!(completion.contains(sub), "{sub} not in the bash completion");

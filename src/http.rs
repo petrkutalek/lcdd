@@ -7,9 +7,12 @@
 
 use std::convert::Infallible;
 use std::error::Error as StdError;
+use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -24,8 +27,8 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
 use crate::constants::{
-    BODY_READ_TIMEOUT, HEADER_READ_TIMEOUT, HTTP_BLOCKING_THREADS, HTTP_WORKER_THREADS, MAX_CONNECTIONS,
-    MAX_HEADER_BYTES, MAX_IMAGE_BODY, MAX_JSON_BODY,
+    BODY_READ_TIMEOUT, HEADER_READ_TIMEOUT, HTTP_BLOCKING_THREADS, HTTP_STOP_TIMEOUT, HTTP_WORKER_THREADS,
+    MAX_CONNECTIONS, MAX_HEADER_BYTES, MAX_IMAGE_BODY, MAX_JSON_BODY,
 };
 use crate::service::{Error, Service, parse_rgb};
 
@@ -57,8 +60,10 @@ struct FillBody {
     color: String,
 }
 
-/// Serves the REST API on `listen` until the process ends.
-pub fn serve(service: Arc<Service>, listen: SocketAddr) -> io::Result<()> {
+/// Serves the REST API on `listen` until `stop` completes, then ends all connections and
+/// requests in progress and returns what `stop` returned. `stop` runs inside the runtime
+/// (e.g. `signal::stop_requested`) and is first polled before the address is bound.
+pub fn serve<T>(service: Arc<Service>, listen: SocketAddr, stop: impl Future<Output = io::Result<T>>) -> io::Result<T> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(HTTP_WORKER_THREADS)
         .max_blocking_threads(HTTP_BLOCKING_THREADS)
@@ -66,15 +71,25 @@ pub fn serve(service: Arc<Service>, listen: SocketAddr) -> io::Result<()> {
         .enable_io()
         .enable_time()
         .build()?;
-    runtime.block_on(accept_loop(service, listen))
+    let result = runtime.block_on(async {
+        let mut stop = pin!(stop);
+        // set up the stop condition (signal handlers) before serving
+        if let Poll::Ready(r) = poll_fn(|cx| Poll::Ready(stop.as_mut().poll(cx))).await {
+            return r;
+        }
+        let listener = TcpListener::bind(listen)
+            .await
+            .map_err(|e| io::Error::new(e.kind(), format!("cannot listen on {listen}: {e}")))?;
+        eprintln!("lcdd: listening on http://{listen}");
+        tokio::spawn(accept_loop(service, listener));
+        stop.await
+    });
+    // drops the accept loop and every connection; a decode in progress may finish first
+    runtime.shutdown_timeout(HTTP_STOP_TIMEOUT);
+    result
 }
 
-async fn accept_loop(service: Arc<Service>, listen: SocketAddr) -> io::Result<()> {
-    let listener = TcpListener::bind(listen)
-        .await
-        .map_err(|e| io::Error::new(e.kind(), format!("cannot listen on {listen}: {e}")))?;
-    eprintln!("lcdd: listening on http://{listen}");
-
+async fn accept_loop(service: Arc<Service>, listener: TcpListener) {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     // the limit is logged once each time it is reached, not for every refused connection
     let mut at_limit = false;
@@ -200,6 +215,10 @@ where
             let wait = Query::parse(query, &["wait"])?.wait()?;
             accepted(service.refresh(wait).await, wait)
         }
+        "/reset" => {
+            let wait = Query::parse(query, &["wait"])?.wait()?;
+            accepted(service.reset(wait).await, wait)
+        }
         _ => unreachable!("allowed_method covers every path"),
     }
 }
@@ -209,7 +228,7 @@ where
 fn allowed_method(path: &str) -> Option<(Method, &'static str)> {
     match path {
         "/status" | "/framebuffer" => Some((Method::GET, "GET")),
-        "/power" | "/brightness" | "/image" | "/fill" | "/refresh" => Some((Method::POST, "POST")),
+        "/power" | "/brightness" | "/image" | "/fill" | "/refresh" | "/reset" => Some((Method::POST, "POST")),
         _ => None,
     }
 }

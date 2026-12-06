@@ -19,7 +19,8 @@ What it does:
 - fills rectangles and returns a screenshot of the current content,
 - offers the same as MCP tools through the separate bridge `lcdd-mcp`, for Claude, GitHub Copilot and other MCP clients,
 - optionally shows a built-in splash screen right after start,
-- recovers by itself when the USB cable is unplugged and plugged back in.
+- recovers by itself when the USB cable is unplugged and plugged back in,
+- restarts the device on request (`POST /reset`) and redraws it, for example after a system resume.
 
 The daemon keeps the display content in memory and sends only the pixels that changed over the serial line.
 
@@ -115,6 +116,7 @@ lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 | `--brightness 0..100` | `50` | brightness after start |
 | `--background RRGGBB` | `000000` | initial framebuffer color |
 | `--initial-power MODE` | `first-image` | power after start: `off`, `on`, `first-image` (off until the first `/image` or `/fill` is drawn) or `splash` (on with the built-in splash screen) |
+| `--on-exit MODE` | `off` | power when the daemon stops on `SIGTERM` or `SIGINT`: `off` (finish the transfer in progress, switch the screen and backlight off) or `keep` (leave the last content on) |
 
 The same reference, with exit codes, is in the man pages `lcdd(8)` and `lcdd-mcp(1)` ([contrib/man/](contrib/man/), see [Install](#install)).
 
@@ -173,6 +175,7 @@ Full reference for client authors (people or LLMs): [docs/API.md](docs/API.md). 
 | `POST` | `/image?x=&y=&w=&h=[&wait=0]` | raw PNG or JPEG | draw an image |
 | `POST` | `/fill[?wait=0]` | `{"x":0,"y":0,"w":10,"h":10,"color":"ff0000"}` | fill a rectangle |
 | `POST` | `/refresh[?wait=0]` | – | force a full redraw |
+| `POST` | `/reset[?wait=0]` | – | restart the device (it re-enumerates), then a full redraw |
 | `GET` | `/framebuffer` | – | current framebuffer as PNG |
 
 Rules:
@@ -359,7 +362,21 @@ The HTTP API has **no authentication and no TLS**. With this unit, every host in
 - `After=network.target` makes systemd stop the daemon before the network at shutdown, so open connections are closed by the daemon. `network-online.target` is not needed: binding `0.0.0.0` works before any interface is configured. With `--listen` on a specific LAN address the bind fails until that address exists; the daemon then exits and `Restart=always` retries it every 2 s.
 - `WantedBy=` the device unit makes systemd start the service when the display appears, at boot or on plug-in. It is not started with `multi-user.target`.
 - Unplugging does not stop the service. The daemon keeps running and reopens the device after a replug.
+- `systemctl stop`, a restart and the shutdown of the computer send `SIGTERM`. With the default `--on-exit off` the daemon then switches the screen off and exits with status 0, within about 4 s at most (requests in progress get 1 s, a full frame in progress is completed). Many computers keep USB powered while off (standby power), so without this the display would stay lit with its last content.
 - `Restart=always` with `RestartSec=2` restarts the daemon if the process exits.
+
+### After a system resume
+
+If the display shows wrong content after suspend or hibernation while the daemon keeps running (the device stayed on USB), a sleep hook can restart it with `POST /reset`; the daemon then reconnects and redraws everything. Not tested on hardware yet (HW-TESTING §8.15). Install as `/usr/lib/systemd/system-sleep/lcdd` and make it executable:
+
+```sh
+#!/bin/sh
+# systemd-sleep(8) runs this with "pre" before and "post" after suspend/hibernation
+[ "$1" = post ] && curl -s -o /dev/null -X POST 'http://127.0.0.1:8523/reset?wait=0'
+exit 0
+```
+
+`POST /reset` is not sent automatically, because some modules ignore drawing after a reset until they are replugged ([docs/DESIGN.md §4.7](docs/DESIGN.md#47-reset)).
 
 ### Sandbox
 
