@@ -25,7 +25,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         cli::Command::Version => {
-            println!("lcdd {}", env!("CARGO_PKG_VERSION"));
+            println!("lcdd {}", lcdd::version());
             return ExitCode::SUCCESS;
         }
         #[cfg(feature = "hw-tests")]
