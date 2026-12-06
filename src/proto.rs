@@ -144,6 +144,83 @@ pub fn set_orientation(o: Orientation) -> [u8; 16] {
     buf
 }
 
+/// Command codes of the rev. A firmware: the ones lcdd uses and the others the Python
+/// implementation defines (RESET, CLEAR, TO_BLACK, SET_MIRROR, DISPLAY_PIXELS and two
+/// unnamed ones). When the firmware loses bytes, it parses the following pixel data as
+/// 6-byte commands (issue #9), so no pixel byte sent may have one of these values.
+pub const COMMAND_CODES: [u8; 13] = [40, 41, 69, 101, 102, 103, 108, 109, 110, 121, 122, 195, 197];
+
+const fn is_command_code(b: u8) -> bool {
+    let mut i = 0;
+    while i < COMMAND_CODES.len() {
+        if COMMAND_CODES[i] == b {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// High byte of an RGB565 pixel (`rrrrrggg`) as sent: a command code becomes the nearest
+/// value with red one step lower, or higher where that is not safe. Green is unchanged.
+const SAFE_HIGH: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        let b = i as u8;
+        t[i] = if !is_command_code(b) {
+            b
+        } else if b >= 8 && !is_command_code(b - 8) {
+            b - 8
+        } else if b <= 0xF7 && !is_command_code(b + 8) {
+            b + 8
+        } else {
+            panic!("no safe high byte")
+        };
+        i += 1;
+    }
+    t
+};
+
+/// Low byte of an RGB565 pixel (`gggbbbbb`) as sent: a command code becomes the nearest
+/// value with blue at most two steps away (lower first). Green is unchanged.
+const SAFE_LOW: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        let b = i as u8;
+        t[i] = b;
+        if is_command_code(b) {
+            let blue = (b & 0x1F) as i16;
+            let deltas = [-1i16, 1, -2, 2];
+            let mut found = false;
+            let mut k = 0;
+            while k < deltas.len() && !found {
+                let nb = blue + deltas[k];
+                if nb >= 0 && nb <= 31 {
+                    let c = (b & 0xE0) | nb as u8;
+                    if !is_command_code(c) {
+                        t[i] = c;
+                        found = true;
+                    }
+                }
+                k += 1;
+            }
+            assert!(found, "no safe low byte");
+        }
+        i += 1;
+    }
+    t
+};
+
+/// The two bytes sent for an RGB565 pixel (little-endian). Neither is a command code; the
+/// colour differs from `p` by at most one step of red and two steps of blue, and only for
+/// pixels whose bytes are command codes.
+pub const fn wire_pixel(p: u16) -> [u8; 2] {
+    let [lo, hi] = p.to_le_bytes();
+    [SAFE_LOW[lo as usize], SAFE_HIGH[hi as usize]]
+}
+
 /// RGB888 -> RGB565 by truncation (same as the Python implementation).
 pub const fn rgb565(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3)
@@ -214,6 +291,25 @@ mod tests {
         assert!(Rect::new(320, 0, 1, 1, P).is_none());
         assert!(Rect::new(0, 470, 10, 11, P).is_none());
         assert!(Rect::new(u16::MAX, u16::MAX, u16::MAX, u16::MAX, P).is_none());
+    }
+
+    #[test]
+    fn wire_pixels_carry_no_command_code() {
+        for p in 0..=u16::MAX {
+            let w = wire_pixel(p);
+            assert!(!is_command_code(w[0]) && !is_command_code(w[1]), "{p:04x}");
+            let q = u16::from_le_bytes(w);
+            let (r, g, b) = (p >> 11, (p >> 5) & 0x3F, p & 0x1F);
+            let (qr, qg, qb) = (q >> 11, (q >> 5) & 0x3F, q & 0x1F);
+            assert_eq!(g, qg, "{p:04x}: green changed");
+            assert!(r.abs_diff(qr) <= 1 && b.abs_diff(qb) <= 2, "{p:04x} -> {q:04x}");
+            let safe = !is_command_code(p as u8) && !is_command_code((p >> 8) as u8);
+            assert_eq!(safe, p == q, "{p:04x}: only pixels with a command-code byte change");
+        }
+        // examples from issue #9: 0x776E and 0x106E carried SET_BRIGHTNESS
+        assert_eq!(wire_pixel(0x776E), [0x6F, 0x77]);
+        assert_eq!(wire_pixel(0x106E), [0x6F, 0x10]);
+        assert_eq!(wire_pixel(0x6C09), [0x09, 0x64]);
     }
 
     #[test]

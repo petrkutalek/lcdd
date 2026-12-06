@@ -40,6 +40,29 @@ MAX_HEADER_BYTES = 16 * 1024
 HEADER_READ_TIMEOUT = 10
 MAX_CONNECTIONS = 32
 
+# command codes that no pixel byte may carry (proto::COMMAND_CODES, issue #9)
+COMMAND_CODES = {40, 41, 69, 101, 102, 103, 108, 109, 110, 121, 122, 195, 197}
+
+
+def safe_high(b):
+    if b not in COMMAND_CODES:
+        return b
+    return b - 8 if b >= 8 and b - 8 not in COMMAND_CODES else b + 8
+
+
+def safe_low(b):
+    if b not in COMMAND_CODES:
+        return b
+    for d in (-1, 1, -2, 2):
+        if 0 <= (b & 0x1F) + d <= 31 and (c := (b & 0xE0) | ((b & 0x1F) + d)) not in COMMAND_CODES:
+            return c
+    raise ValueError(b)
+
+
+def on_panel(fb):
+    """The pixels the panel receives for the desired framebuffer fb (proto::wire_pixel)."""
+    return [(safe_high(v >> 8) << 8) | safe_low(v & 0xFF) for v in fb]
+
 
 class FakeDisplay:
     """Simulated UsbMonitor 3.5" on the master side of a pty."""
@@ -49,6 +72,8 @@ class FakeDisplay:
         self.fb = [0] * (W * H)
         self.events = []
         self.errors = []
+        # pixel payload bytes equal to a command code; the daemon must send none
+        self.code_bytes = 0
         self.lock = threading.Lock()
         self.master = None
         self.plug()
@@ -120,6 +145,7 @@ class FakeDisplay:
                 if len(buf) < need:
                     return
                 px = struct.unpack_from(f"<{w * h}H", buf, 6)
+                self.code_bytes += sum(1 for b in buf[6:need] if b in COMMAND_CODES)
                 with self.lock:
                     for row in range(h):
                         o = (y + row) * W + x
@@ -254,6 +280,7 @@ def main():
                 print("--- daemon log ---")
                 print("".join(log), end="")
         check("fake display saw no unknown commands", not fake.errors, fake.errors)
+        check("no pixel byte equal to a command code", fake.code_bytes == 0, fake.code_bytes)
         splash_test(binary, os.path.join(tmp, "lcd2"))
         cli_test(binary)
     print(f"{check.failed} failure(s)")
@@ -280,7 +307,7 @@ def mcp_checks(prefix, send, fake, level):
     res = json.loads(r["result"]["content"][0]["text"])
     check(f"{prefix}: draw_image flushed", not r["result"].get("isError") and res["flushed"], r)
     check(f"{prefix}: draw_image reached the device", ("BITMAP", 200, 10, 16, 8) in fake.take_events())
-    check(f"{prefix}: framebuffers equal after draw_image", fake.fb == daemon_fb())
+    check(f"{prefix}: framebuffers equal after draw_image", fake.fb == on_panel(daemon_fb()))
     r = tool_call(send, "draw_image", {"x": 0, "y": 0, "w": 4, "h": 4, "data": base64.b64encode(png(img)).decode()})
     check(f"{prefix}: size mismatch is a tool error", r["result"].get("isError") is True, r)
     r = tool_call(send, "fill_rect", {"x": 319, "y": 0, "w": 2, "h": 2, "color": "ffffff"})
@@ -343,7 +370,9 @@ def splash_test(binary, link):
             check("splash: init, full frame, ON, brightness", ev[:3] == ["HELLO", ("ORIENTATION", 0, 320, 480), "OFF"]
                   and ("BITMAP", 0, 0, 320, 480) in ev and ev[-2] == "ON" and ev[-1][0] == "BRIGHTNESS", ev)
             fb = daemon_fb()
-            check("splash: framebuffers equal", fake.fb == fb)
+            check("splash: framebuffers equal", fake.fb == on_panel(fb))
+            check("splash: some pixels needed a change", on_panel(fb) != fb)
+            check("splash: no pixel byte equal to a command code", fake.code_bytes == 0, fake.code_bytes)
             check("splash: not a plain background", len(set(fb)) > 8, len(set(fb)))
             check("splash: status power on", request("GET", "/status")[1]["power"] == "on")
         finally:
@@ -434,7 +463,7 @@ def run_tests(fake, mcp_binary):
     check("screen stays off until first image", "ON" not in ev, ev)
     s, st = request("GET", "/status")
     check("status power off-until-image", st["power"] == "off-until-image", st)
-    check("framebuffers equal after start", fake.fb == daemon_fb())
+    check("framebuffers equal after start", fake.fb == on_panel(daemon_fb()))
 
     # first image (with alpha): drawn while off, then screen on
     img = Image.new("RGBA", (40, 30))
@@ -449,7 +478,7 @@ def run_tests(fake, mcp_binary):
     check("bitmap, then ON, then brightness 40 %", ev[-2:] == ["ON", ("BRIGHTNESS", 153)]
           and any(e[0] == "BITMAP" for e in ev[:-2] if isinstance(e, tuple)), ev)
     check("only the changed area sent", ("BITMAP", 10, 20, 40, 30) in ev, ev)
-    check("framebuffers equal after alpha image", fake.fb == daemon_fb())
+    check("framebuffers equal after alpha image", fake.fb == on_panel(daemon_fb()))
     check("status power on", request("GET", "/status")[1]["power"] == "on")
 
     # same image again: alpha blending over itself changes the translucent half only
@@ -463,14 +492,21 @@ def run_tests(fake, mcp_binary):
     s, r = request("POST", "/fill", json.dumps({"x": 300, "y": 300, "w": 10, "h": 10, "color": "00ff00"}),
                    {"Content-Type": "application/json"})
     check("fill 200", s == 200, (s, r))
-    check("framebuffers equal after fill", fake.fb == daemon_fb())
+    check("framebuffers equal after fill", fake.fb == on_panel(daemon_fb()))
     fake.take_events()
 
     # JPEG
     s, r = request("POST", "/image?x=100&y=100&w=64&h=48", jpeg(Image.new("RGB", (64, 48), (250, 100, 0))),
                    {"Content-Type": "image/jpeg"})
     check("jpeg 200", s == 200 and r["flushed"], (s, r))
-    check("framebuffers equal after jpeg", fake.fb == daemon_fb())
+    check("framebuffers equal after jpeg", fake.fb == on_panel(daemon_fb()))
+
+    # colour 0x776E: bytes 6E 77, i.e. SET_BRIGHTNESS after a one-byte shift (issue #9)
+    s, r = request("POST", "/fill", json.dumps({"x": 0, "y": 200, "w": 8, "h": 8, "color": "70ec70"}),
+                   {"Content-Type": "application/json"})
+    i = 200 * W
+    check("command-code colour: stored exactly", s == 200 and daemon_fb()[i] == 0x776E, (s, r))
+    check("command-code colour: sent with blue one step up", fake.fb[i] == 0x776F, hex(fake.fb[i]))
 
     # wait=0
     s, r = request("POST", "/image?x=0&y=0&w=1&h=1&wait=0", png(Image.new("RGB", (1, 1), (1, 2, 3))),
@@ -545,7 +581,7 @@ def run_tests(fake, mcp_binary):
     check("reconnect: init, full redraw, ON, brightness", ev[:3] == ["HELLO", ("ORIENTATION", 0, 320, 480), "OFF"] and ("BITMAP", 0, 0, 320, 480) in ev
           and ev[-2] == "ON" and ev[-1][0] == "BRIGHTNESS", ev)
     after = daemon_fb()
-    check("framebuffers equal after reconnect", fake.fb == after)
+    check("framebuffers equal after reconnect", fake.fb == on_panel(after))
     check("change made while disconnected is shown", after != before)
     st = request("GET", "/status")[1]
     check("connects == 2", st["stats"]["connects"] == 2, st["stats"])

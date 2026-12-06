@@ -107,7 +107,7 @@ Response `200`, `application/json`:
 
 ### 3.2 `GET /framebuffer`
 
-Response `200`, `image/png`, 320×480, RGB, 8 bits per channel. It is the content the daemon holds for the display. When the device is connected and the last transfer has finished, the panel shows exactly this.
+Response `200`, `image/png`, 320×480, RGB, 8 bits per channel. It is the content the daemon holds for the display. When the device is connected and the last transfer has finished, the panel shows this content, except that colours whose RGB565 bytes equal a device command code are sent with red one step or blue up to two steps away (about 10 % of the RGB565 colours, see [DESIGN.md §3.3](DESIGN.md#33-properties-relevant-to-the-design) item 9).
 
 ### 3.3 `POST /power`
 

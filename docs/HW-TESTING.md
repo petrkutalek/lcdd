@@ -460,7 +460,17 @@ curl -s -X POST http://127.0.0.1:8523/fill -d '{"x":10,"y":10,"w":100,"h":20,"co
 
 Stop the capture with Ctrl-C. Expected: URB lengths of 6 (headers and commands), 2560 and smaller payload lengths, and no URB of length `0`.
 
-### 8.14 What to report
+### 8.14 Sustained load with random colours (DESIGN §3.3 item 9)
+
+Draw random rectangles in random colours for an hour, so that the link stays busy:
+
+```bash
+end=$((SECONDS + 3600)); while ((SECONDS < end)); do w=$((RANDOM % 320 + 1)); h=$((RANDOM % 480 + 1)); curl -s -o /dev/null -H 'Content-Type: application/json' -d "{\"x\":$((RANDOM % (321 - w))),\"y\":$((RANDOM % (481 - h))),\"w\":$w,\"h\":$h,\"color\":\"$(printf '%06x' $((RANDOM * 32768 + RANDOM)) | tail -c 6)\"}" http://127.0.0.1:8523/fill; done
+```
+
+Expected: the display never switches off and its brightness never changes. Areas drawn wrong can still occur.
+
+### 8.15 What to report
 
 - The daemon log.
 - The JSON responses with `bytes` and `ms` from §8.2 and §8.3.
@@ -468,5 +478,6 @@ Stop the capture with Ctrl-C. Expected: URB lengths of 6 (headers and commands),
 - For the test patterns (§8.9): faults per pattern, the gamma read from `05_gamma`, and the smallest readable text size from `10_text`.
 - For the sandbox (§8.11): the `systemctl status` output and any log line with `os error 1`.
 - For USB packets (§8.13): the list of URB lengths.
+- For sustained load (§8.14): every change of power or brightness, and every area drawn wrong, with the time.
 - For image retention (§8.12): brightness, time with the checkerboard, visibility of the ghost in the gray fill, the control with the inverted checkerboard, and the time until the ghost was gone.
 - Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).
