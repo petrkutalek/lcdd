@@ -213,7 +213,7 @@ Response: draw result, `200` or `202`.
 
 ### 3.8 `POST /reset`
 
-Sends the RESET command. The device restarts, disconnects from USB and enumerates again, which takes a few seconds. The daemon reopens it, initializes it and redraws the whole content with the current power state and brightness, as after an unplug. No body. Use it when the panel shows wrong content that `/refresh` does not fix, or after a system resume (see the README). Some modules ignore drawing after a reset until they are replugged (DESIGN §4.6), so do not send it routinely.
+Sends the RESET command. The device restarts, disconnects from USB and enumerates again, which takes a few seconds. The daemon reopens it, initializes it and redraws the whole content with the current power state and brightness, as after an unplug. No body. Use it when the panel shows wrong content that `/refresh` does not fix, or after a system resume (see the README). Some modules ignore drawing after a reset until they are replugged (DESIGN §4.7), so do not send it routinely.
 
 Query parameter: `wait` (optional, `0` or `1`, default `1`). With `wait=1` the response comes after the redraw, at most after 15 s (else `503`). If the device is not connected, nothing is sent: the next connect initializes it anyway.
 

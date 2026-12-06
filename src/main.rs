@@ -1,14 +1,14 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use lcdd::cli::{self, DaemonArgs, InitialPower};
-use lcdd::constants::{DISPLAY, SPLASH_PNG};
+use lcdd::cli::{self, DaemonArgs, InitialPower, OnExit};
+use lcdd::constants::{DISPLAY, SPLASH_PNG, STOP_TIMEOUT};
 use lcdd::fb::Framebuffer;
 use lcdd::proto::Rect;
 use lcdd::worker::{self, Power, Shared, State};
 #[cfg(feature = "hw-tests")]
 use lcdd::{bench, probe};
-use lcdd::{http, proto, service};
+use lcdd::{http, proto, service, signal};
 
 fn main() -> ExitCode {
     let cmd = match cli::parse(std::env::args().skip(1)) {
@@ -73,7 +73,13 @@ fn daemon(a: DaemonArgs) -> std::io::Result<()> {
     let shared = Arc::new(Shared::new(State::new(desired, power, a.brightness)));
     let service = Arc::new(service::Service::new(Arc::clone(&shared)));
 
-    // the worker runs for the life of the process (see worker::spawn)
-    let _worker = worker::spawn(shared, a.device.clone());
-    http::serve(service, a.listen)
+    let _worker = worker::spawn(Arc::clone(&shared), a.device.clone());
+    let name = http::serve(service, a.listen, signal::stop_requested())?;
+
+    // HTTP has stopped, so nothing changes the state any more
+    eprintln!("lcdd: {name} received; stopping");
+    if !shared.stop(a.on_exit == OnExit::Off, STOP_TIMEOUT) {
+        eprintln!("lcdd: serial worker did not finish within {} s; exiting", STOP_TIMEOUT.as_secs());
+    }
+    Ok(())
 }

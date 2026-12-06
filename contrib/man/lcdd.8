@@ -8,6 +8,7 @@ lcdd \- HTTP daemon for 3.5\(dq USB LCD modules (UsbMonitor rev.\& A)
 .OP \-\-brightness 0..100
 .OP \-\-background RRGGBB
 .OP \-\-initial\-power mode
+.OP \-\-on\-exit mode
 .I device
 .YS
 .SY lcdd
@@ -116,6 +117,28 @@ on with the built-in splash screen.
 The first drawing request of a client is drawn over it.
 .RE
 .TP
+.BI \-\-on\-exit " mode"
+Display power when the daemon stops on
+.B SIGTERM
+or
+.BR SIGINT .
+Default:
+.BR off .
+.RS
+.TP 13
+.B off
+the daemon completes the transfer in progress, switches the screen off,
+backlight included, and exits.
+.TP
+.B keep
+the daemon exits and the display keeps showing the last content.
+.RE
+.IP
+After the device has been unplugged, nothing is sent.
+A display that stays powered while the computer is off (USB standby power)
+stays dark with
+.BR off .
+.TP
 .BR \-h ", " \-\-help
 Print a usage summary and exit.
 .TP
@@ -187,7 +210,10 @@ in the source distribution.
 .B \-\-help
 or
 .BR \-\-version ,
-or a hardware tool finished.
+a hardware tool finished, or the daemon stopped on
+.B SIGTERM
+or
+.BR SIGINT .
 .TP
 .B 1
 Runtime error, for example the listen address cannot be bound or a hardware

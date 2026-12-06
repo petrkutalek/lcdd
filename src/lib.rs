@@ -16,4 +16,5 @@ pub mod probe;
 pub mod proto;
 pub mod serial;
 pub mod service;
+pub mod signal;
 pub mod worker;

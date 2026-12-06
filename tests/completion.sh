@@ -52,11 +52,13 @@ expect() {
     fi
 }
 
-expect _lcdd 'lcdd --' --brightness --listen --background --initial-power --help --version
+expect _lcdd 'lcdd --' --brightness --listen --background --initial-power --on-exit --help --version
 expect _lcdd 'lcdd --b' --brightness --background
-expect _lcdd 'lcdd --brightness 30 --' --listen --background --initial-power
+expect _lcdd 'lcdd --brightness 30 --' --listen --background --initial-power --on-exit
 expect _lcdd 'lcdd --initial-power ' off on first-image splash
 expect _lcdd 'lcdd --initial-power f' first-image
+expect _lcdd 'lcdd --on-exit ' off keep
+expect _lcdd 'lcdd --on-exit off --' --brightness --listen --background --initial-power
 expect _lcdd 'lcdd --listen 127' 127.0.0.1:8523
 expect _lcdd 'lcdd --listen 127.0.0.1:' 8523
 expect _lcdd 'lcdd --background '
@@ -65,6 +67,7 @@ expect _lcdd 'lcdd be' bench
 expect _lcdd 'lcdd bench --' --brightness
 expect _lcdd 'lcdd probe --brightness 5 --'
 expect _lcdd 'lcdd bench --initial-power '
+expect _lcdd 'lcdd bench --on-exit '
 expect _lcdd 'lcdd --help '
 expect _lcdd_mcp 'lcdd-mcp --' --daemon --help --version
 expect _lcdd_mcp 'lcdd-mcp --daemon ' '127.0.0.1:8523' '[::1]:8523'
@@ -81,7 +84,7 @@ expect _lcdd "lcdd --listen 0.0.0.0:8523 $tmp/o" "$tmp/other"
 expect _lcdd "lcdd bench $tmp/o" "$tmp/other"
 # no second device; options may follow the device
 expect _lcdd "lcdd $tmp/other "
-expect _lcdd "lcdd $tmp/other --" --brightness --listen --background --initial-power
+expect _lcdd "lcdd $tmp/other --" --brightness --listen --background --initial-power --on-exit
 
 if ((fails)); then
     echo "$fails completion test(s) failed"
