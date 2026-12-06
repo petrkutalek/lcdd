@@ -1,5 +1,5 @@
 .\" Man page for lcdd. Check with: mandoc -T lint lcdd.8
-.TH LCDD 8 2026-12-05 "lcdd 2.0.0" "System Manager's Manual"
+.TH LCDD 8 2026-12-06 "lcdd 2.1.0" "System Manager's Manual"
 .SH NAME
 lcdd \- HTTP daemon for 3.5\(dq USB LCD modules (UsbMonitor rev.\& A)
 .SH SYNOPSIS
@@ -52,7 +52,9 @@ Log messages go to standard error.
 .PP
 The separate program
 .BR lcdd\-mcp (1)
-makes the same functions available to MCP (Model Context Protocol) clients.
+makes the same functions, except
+.BR "POST /reset" ,
+available to MCP (Model Context Protocol) clients.
 .SH OPTIONS
 .TP
 .I device

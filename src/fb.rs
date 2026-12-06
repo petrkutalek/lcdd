@@ -2,6 +2,7 @@
 
 use crate::proto::{Rect, rgb565};
 
+/// RGB565 pixels of a `width` x `height` display, row-major.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Framebuffer {
     pub width: u16,
@@ -30,6 +31,7 @@ impl Framebuffer {
         (usize::from(r.y())..usize::from(r.y()) + usize::from(r.h())).map(move |y| y * width + x)
     }
 
+    /// Sets every pixel of `r` to `color`.
     pub fn fill_rect(&mut self, r: Rect, color: u16) {
         let w = usize::from(r.w());
         for start in self.rows(r) {

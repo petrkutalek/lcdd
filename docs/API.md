@@ -2,7 +2,7 @@
 
 This document is self-contained. It describes the HTTP API of `lcdd`, a daemon that drives a 3.5" USB LCD (320×480 pixels). Give it to a developer or an LLM that writes a client for the display. A machine-readable version of the same API is in [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
-API version: lcdd 2.0.0.
+API version: lcdd 2.1.0.
 
 ## 1. Essentials
 
@@ -110,7 +110,7 @@ Response `200`, `application/json`:
 
 ### 3.2 `GET /framebuffer`
 
-Response `200`, `image/png`, 320×480, RGB, 8 bits per channel. It is the content the daemon holds for the display. When the device is connected and the last transfer has finished, the panel shows this content, except that colours whose RGB565 bytes equal a device command code are sent with red one step or blue up to two steps away (about 10 % of the RGB565 colours, see [DESIGN.md §3.3](DESIGN.md#33-properties-relevant-to-the-design) item 9).
+Response `200`, `image/png`, 320×480, RGB, 8 bits per channel. It is the content the daemon holds for the display. When the device is connected and the last transfer has finished, the panel shows this content, except that colors whose RGB565 bytes equal a device command code are sent with red one step or blue up to two steps away (about 10 % of the RGB565 colors, see [DESIGN.md §3.3](DESIGN.md#33-properties-relevant-to-the-design) item 9).
 
 ### 3.3 `POST /power`
 
@@ -357,4 +357,4 @@ if __name__ == "__main__":
 
 ## 8. MCP
 
-For LLM agents that use MCP (Model Context Protocol) instead of HTTP, the separate program `lcdd-mcp` exposes the same functions as MCP tools over stdio: `get_status`, `get_screenshot`, `set_power`, `set_brightness`, `draw_image` (base64 PNG/JPEG), `fill_rect`, `refresh`. See [DESIGN.md §11](DESIGN.md#11-mcp-bridge-lcdd-mcp).
+For LLM agents that use MCP (Model Context Protocol) instead of HTTP, the separate program `lcdd-mcp` exposes these functions, except `POST /reset`, as MCP tools over stdio: `get_status`, `get_screenshot`, `set_power`, `set_brightness`, `draw_image` (base64 PNG/JPEG), `fill_rect`, `refresh`. See [DESIGN.md §11](DESIGN.md#11-mcp-bridge-lcdd-mcp).

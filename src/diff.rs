@@ -145,13 +145,14 @@ pub fn diff(desired: &Framebuffer, panel: Option<&Framebuffer>, c: usize, max_re
         }
     }
 
-    // 5. caps
+    // 5. caps: one rectangle per band, else one bounding box
     if rects.len() > max_rects {
-        rects = bands.clone();
-    }
-    if rects.len() > max_rects {
-        let all = bands.iter().skip(1).fold(bands[0], |acc, b| acc.union(b));
-        rects = vec![all];
+        rects = if bands.len() <= max_rects {
+            bands
+        } else {
+            // `bands` is not empty (checked after step 2)
+            vec![bands.iter().copied().reduce(|acc, b| acc.union(&b)).expect("at least one band")]
+        };
     }
     rects.sort_by_key(|r| (r.y0, r.x0));
     rects.into_iter().map(|r| r.to_rect(desired)).collect()
@@ -246,7 +247,7 @@ mod tests {
     fn cap_falls_back_to_bounding_box() {
         let p = fb(64, 64);
         let mut d = p.clone();
-        // isolated pixels on a coarse grid, every other row -> many bands
+        // isolated pixels on a coarse grid, every eighth row -> many bands
         for y in (0..64).step_by(8) {
             for x in (0..64).step_by(16) {
                 set(&mut d, x, y, 1);

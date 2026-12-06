@@ -6,12 +6,20 @@
 /// Largest value representable in a 10-bit header coordinate.
 pub const COORD_MAX: u16 = 1023;
 
+/// Length of the command header; most commands consist of the header alone.
+pub const HEADER_LEN: usize = 6;
+
 /// Native panel size in portrait orientation.
 pub const PANEL_WIDTH: u16 = 320;
 pub const PANEL_HEIGHT: u16 = 480;
 
 /// Answer of a UsbMonitor 3.5" to HELLO.
-pub const HELLO_USBMONITOR_3_5: [u8; 6] = [0x01; 6];
+pub const HELLO_USBMONITOR_3_5: [u8; HEADER_LEN] = [0x01; HEADER_LEN];
+
+/// Sub-revision named by a HELLO reply; `None` for an unknown or incomplete reply.
+pub fn sub_revision(reply: &[u8]) -> Option<&'static str> {
+    (reply == HELLO_USBMONITOR_3_5).then_some("USBMONITOR_3_5")
+}
 
 mod cmd {
     pub const HELLO: u8 = 69;
@@ -93,12 +101,12 @@ impl Rect {
 
     /// DISPLAY_BITMAP header; the end coordinates are inclusive. Cannot underflow:
     /// `w` and `h` are at least 1.
-    pub fn bitmap_header(&self) -> [u8; 6] {
+    pub fn bitmap_header(&self) -> [u8; HEADER_LEN] {
         header(cmd::DISPLAY_BITMAP, self.x, self.y, self.x + self.w - 1, self.y + self.h - 1)
     }
 }
 
-fn header(code: u8, x: u16, y: u16, ex: u16, ey: u16) -> [u8; 6] {
+fn header(code: u8, x: u16, y: u16, ex: u16, ey: u16) -> [u8; HEADER_LEN] {
     debug_assert!(x <= COORD_MAX && y <= COORD_MAX && ex <= COORD_MAX && ey <= COORD_MAX);
     [
         (x >> 2) as u8,
@@ -110,27 +118,30 @@ fn header(code: u8, x: u16, y: u16, ex: u16, ey: u16) -> [u8; 6] {
     ]
 }
 
-pub fn hello() -> [u8; 6] {
-    [cmd::HELLO; 6]
+/// Asks the device to identify itself; it answers with 6 bytes (`HELLO_USBMONITOR_3_5`).
+pub fn hello() -> [u8; HEADER_LEN] {
+    [cmd::HELLO; HEADER_LEN]
 }
 
 /// Restarts the device; it disconnects from USB and enumerates again.
-pub fn reset() -> [u8; 6] {
+pub fn reset() -> [u8; HEADER_LEN] {
     header(cmd::RESET, 0, 0, 0, 0)
 }
 
-pub fn screen_off() -> [u8; 6] {
+/// Switches the screen off; the panel keeps the pixels sent while it is off.
+pub fn screen_off() -> [u8; HEADER_LEN] {
     header(cmd::SCREEN_OFF, 0, 0, 0, 0)
 }
 
-pub fn screen_on() -> [u8; 6] {
+/// Switches the screen on.
+pub fn screen_on() -> [u8; HEADER_LEN] {
     header(cmd::SCREEN_ON, 0, 0, 0, 0)
 }
 
 /// Brightness in percent (0..=100). The device uses 0 = brightest, 255 = darkest.
 /// Integer form of Python's `int(255 - level / 100 * 255)`, without its float rounding
 /// artifacts (Python gives 203 for level 20, this gives the exact 204).
-pub fn brightness(level: u8) -> Option<[u8; 6]> {
+pub fn brightness(level: u8) -> Option<[u8; HEADER_LEN]> {
     if level > 100 {
         return None;
     }
@@ -220,7 +231,7 @@ const SAFE_LOW: [u8; 256] = {
 };
 
 /// The two bytes sent for an RGB565 pixel (little-endian). Neither is a command code; the
-/// colour differs from `p` by at most one step of red and two steps of blue, and only for
+/// color differs from `p` by at most one step of red and two steps of blue, and only for
 /// pixels whose bytes are command codes.
 pub const fn wire_pixel(p: u16) -> [u8; 2] {
     let [lo, hi] = p.to_le_bytes();

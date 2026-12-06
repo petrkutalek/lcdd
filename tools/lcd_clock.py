@@ -2,7 +2,13 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Analog clock for the 320x480 LCD driven by the lcdd HTTP API."""
+"""Analog clock for the 320x480 LCD driven by the lcdd HTTP API.
+
+Renders one full frame per second (standard library only) and posts it; the daemon
+sends only the changed pixels to the device.
+
+usage: uv run tools/lcd_clock.py [--url http://HOST:PORT] [--brightness 0-100]
+"""
 
 import argparse
 import contextlib
@@ -19,7 +25,7 @@ import zlib
 WIDTH = 320
 HEIGHT = 480
 
-# Dial center and radius.
+# dial center and radius
 CX = 160.0
 CY = 166.0
 RADIUS = 152.0
@@ -35,9 +41,9 @@ ACCENT = (255, 94, 58)
 SHADOW = (0, 0, 0)
 MUTED = (134, 148, 176)
 
-DAYS = ("PONDĚLÍ", "ÚTERÝ", "STŘEDA", "ČTVRTEK", "PÁTEK", "SOBOTA", "NEDĚLE")
+DAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
 
-# Stroke font on a grid 4 units wide and 6 units high; polylines are separated by "|".
+# stroke font on a grid 4 units wide and 6 units high; polylines are separated by "|"
 GLYPHS = {
     "0": "1,0 3,0 4,1 4,5 3,6 1,6 0,5 0,1 1,0",
     "1": "1,1 2,0 2,6",
@@ -49,15 +55,18 @@ GLYPHS = {
     "7": "0,0 4,0 1,6",
     "8": "1,0 3,0 4,1 4,2 3,3 1,3 0,2 0,1 1,0|1,3 0,4 0,5 1,6 3,6 4,5 4,4 3,3",
     "9": "4,3 1,3 0,2 0,1 1,0 3,0 4,1 4,5 3,6 1,6",
-    ".": "0.3,6 0.3,6",
+    "-": "0.8,3 3.2,3",
     "A": "0,6 2,0 4,6|0.8,4 3.2,4",
     "B": "0,0 0,6 3,6 4,5 4,4 3,3 0,3|3,3 4,2 4,1 3,0 0,0",
     "C": "4,1 3,0 1,0 0,1 0,5 1,6 3,6 4,5",
     "D": "0,0 0,6 2,6 4,4 4,2 2,0 0,0",
     "E": "4,0 0,0 0,6 4,6|0,3 3,3",
+    "F": "4,0 0,0 0,6|0,3 3,3",
+    "H": "0,0 0,6|4,0 4,6|0,3 4,3",
     "I": "2,0 2,6",
     "K": "0,0 0,6|4,0 0,3.5|1.4,2.5 4,6",
     "L": "0,0 0,6 4,6",
+    "M": "0,6 0,0 2,3 4,0 4,6",
     "N": "0,6 0,0 4,6 4,0",
     "O": "1,0 3,0 4,1 4,5 3,6 1,6 0,5 0,1 1,0",
     "P": "0,6 0,0 3,0 4,1 4,2 3,3 0,3",
@@ -66,14 +75,9 @@ GLYPHS = {
     "T": "0,0 4,0|2,0 2,6",
     "U": "0,0 0,5 1,6 3,6 4,5 4,0",
     "V": "0,0 2,6 4,0",
+    "W": "0,0 1,6 2,3 3,6 4,0",
     "Y": "0,0 2,3 4,0|2,3 2,6",
 }
-
-# Accented letters: base letter and the shape of the mark above it.
-ACUTE = "1.5,-1 2.8,-2"
-CARON = "1,-2 2,-1 3,-2"
-ACCENTED = {"Í": ("I", ACUTE), "Ú": ("U", ACUTE), "Ý": ("Y", ACUTE), "Á": ("A", ACUTE),
-            "Ě": ("E", CARON), "Ř": ("R", CARON), "Č": ("C", CARON)}
 
 
 class ApiError(Exception):
@@ -101,7 +105,7 @@ class Canvas:
         pixels = self.pixels
         for py in range(max(0, int(min(y0, y1) - reach)), min(HEIGHT, int(max(y0, y1) + reach) + 1)):
             left, right = min(x0, x1), max(x0, x1)
-            # Limit long slanted lines to the part of the row close to the line.
+            # limit long slanted lines to the part of the row close to the line
             if abs(dy) > 1e-6:
                 center = x0 + (py - y0) * dx / dy
                 spread = reach * (length2 ** 0.5) / abs(dy)
@@ -111,7 +115,7 @@ class Canvas:
                 t = ((px - x0) * dx + (py - y0) * dy) / length2 if length2 else 0.0
                 t = 0.0 if t < 0 else 1.0 if t > 1 else t
                 distance = ((px - x0 - t * dx) ** 2 + (py - y0 - t * dy) ** 2) ** 0.5
-                # Coverage of the pixel, used for anti-aliasing.
+                # coverage of the pixel, used for anti-aliasing
                 cover = r0 + (r1 - r0) * t + 0.5 - distance
                 if cover <= 0:
                     continue
@@ -126,17 +130,14 @@ class Canvas:
     def text(self, value: str, y: float, size: float, width: float,
              color: tuple[int, int, int], x: float = CX) -> None:
         """Draw text centered at x; size is the length of one grid unit in pixels."""
-        advance = [3 if char in " ." else 6 for char in value]
+        advance = [3 if char == " " else 6 for char in value]
         left = x - (sum(advance) - 2) * size / 2
         for char, step in zip(value, advance):
             if char != " ":
-                base, mark = ACCENTED.get(char, (char, ""))
-                # The dot is drawn bolder than the strokes.
-                thickness = width * 1.5 if char == "." else width
-                for polyline in f"{GLYPHS[base]}|{mark}".split("|"):
+                for polyline in GLYPHS[char].split("|"):
                     points = [tuple(map(float, p.split(","))) for p in polyline.split()]
                     for (ax, ay), (bx, by) in zip(points, points[1:]):
-                        self.line(left + ax * size, y + ay * size, left + bx * size, y + by * size, thickness, color)
+                        self.line(left + ax * size, y + ay * size, left + bx * size, y + by * size, width, color)
             left += step * size
 
     def png(self) -> bytes:
@@ -145,9 +146,9 @@ class Canvas:
             return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
 
         stride = WIDTH * 3
-        # Every scanline is prefixed with filter type 0 (none).
+        # every scanline is prefixed with filter type 0 (none)
         raw = b"".join(b"\0" + self.pixels[i : i + stride] for i in range(0, len(self.pixels), stride))
-        # 8 bits per channel, color type 2 (truecolor RGB).
+        # 8 bits per channel, color type 2 (truecolor RGB)
         header = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
         return (
             b"\x89PNG\r\n\x1a\n"
@@ -181,7 +182,7 @@ def background(year: int, month: int, day: int, weekday: int) -> bytes:
         size = 3.2 if quarter else 2.1
         canvas.text(str(hour), y - 3 * size, size, 3.4 if quarter else 2.0, MAJOR if quarter else MUTED, x)
     canvas.text(DAYS[weekday], 364, 5.0, 3.6, ACCENT)
-    canvas.text(f"{day}. {month}. {year}", 424, 4.4, 3.0, MAJOR)
+    canvas.text(f"{year:04}-{month:02}-{day:02}", 424, 4.4, 3.0, MAJOR)
     return bytes(canvas.pixels)
 
 
@@ -191,7 +192,7 @@ def render(now: time.struct_time) -> bytes:
     minute = now.tm_min + second / 60
     hour = now.tm_hour % 12 + minute / 60
 
-    # Hour and minute hands: position, length, tail, width at the base and at the tip.
+    # hour and minute hands: position, length, tail, width at the base and at the tip
     for turn, length, tail, base, tip in ((hour / 12, 80, 16, 11, 6), (minute / 60, 122, 20, 8, 4)):
         start, end = polar(turn, -tail), polar(turn, length)
         canvas.line(start[0] + 3, start[1] + 4, end[0] + 3, end[1] + 4, base, SHADOW, tip, alpha=0.35)
@@ -201,7 +202,7 @@ def render(now: time.struct_time) -> bytes:
     start, end = polar(turn, -34), polar(turn, 135)
     canvas.line(start[0] + 4, start[1] + 6, end[0] + 4, end[1] + 6, 2.4, SHADOW, 1.4, alpha=0.35)
     canvas.line(*start, *end, 2.6, ACCENT, 1.6)
-    # Counterweight of the second hand.
+    # counterweight of the second hand
     canvas.line(*polar(turn, -34), *polar(turn, -18), 6, ACCENT)
     canvas.disc(CX, CY, 8, ACCENT)
     canvas.disc(CX, CY, 3, DIAL)
@@ -209,10 +210,10 @@ def render(now: time.struct_time) -> bytes:
 
 
 def post(conn: http.client.HTTPConnection, path: str, body: bytes, content_type: str) -> None:
-    # The connection is opened automatically if it is not open yet.
+    # the connection is opened automatically if it is not open yet
     conn.request("POST", path, body=body, headers={"Content-Type": content_type})
     response = conn.getresponse()
-    # The body must be read completely before the connection can be reused.
+    # the body must be read completely before the connection can be reused
     reply = response.read()
     if response.status not in (200, 202):
         raise ApiError(response.status, reply)
@@ -228,7 +229,7 @@ def run(conn: http.client.HTTPConnection, brightness: int | None) -> None:
     last_error = None
 
     while True:
-        # Render the frame for the next second in advance and send it exactly on time.
+        # render the frame for the next second in advance and send it exactly on time
         target = int(time.time()) + 1
         frame = render(time.localtime(target))
         time.sleep(max(0.0, target - time.time()))
@@ -236,24 +237,24 @@ def run(conn: http.client.HTTPConnection, brightness: int | None) -> None:
             if not configured:
                 if brightness is not None:
                     post_json(conn, "/brightness", {"level": brightness})
-            # The full frame is sent; the daemon transfers only changed pixels to the device.
+            # the full frame is sent; the daemon transfers only changed pixels to the device
             post(conn, image_path, frame, "image/png")
             if not configured:
-                # Switch on after the first frame, so old content is not shown.
+                # switch on after the first frame, so old content is not shown
                 post_json(conn, "/power", {"on": True})
                 configured = True
             last_error = None
         except ApiError as error:
-            # 503 is temporary (device unplugged or busy); other codes will not fix themselves.
+            # 503 is temporary (device unplugged or busy); other codes will not fix themselves
             if error.status != 503:
                 raise SystemExit(str(error))
             if str(error) != last_error:
                 print(error, file=sys.stderr)
             last_error = str(error)
         except (OSError, http.client.HTTPException) as error:
-            # Drop the broken connection; the next request opens a new one.
+            # drop the broken connection; the next request opens a new one
             conn.close()
-            # The daemon may have restarted: apply the settings again.
+            # the daemon may have restarted: apply the settings again
             configured = False
             message = f"connection failed: {error}"
             if message != last_error:
@@ -272,8 +273,8 @@ def main() -> None:
         parser.error("--url must have the form http://host[:port]")
 
     try:
-        # One connection is reused for all requests and closed on exit.
-        # The daemon answers within 5 s, so 10 s means something is wrong.
+        # one connection is reused for all requests and closed on exit
+        # the daemon answers within 5 s, so 10 s means something is wrong
         with contextlib.closing(http.client.HTTPConnection(url.hostname, url.port or 80, timeout=10)) as conn:
             run(conn, args.brightness)
     except KeyboardInterrupt:

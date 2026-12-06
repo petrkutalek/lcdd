@@ -15,7 +15,7 @@
 - Runtime orientation changes.
 - Image scaling.
 - Configuration files and environment variables.
-- Other commands of the display (clear, reset, mirror, pixel lists).
+- Other commands of the display (clear, mirror, pixel lists); RESET only on request (§4.7).
 
 ### Decisions
 
@@ -83,7 +83,7 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 1. **No acknowledgements.** The device answers only HELLO. Nothing confirms that a bitmap was drawn.
 2. **Commands must not interleave with bitmap payload.** The Python code prevents that with a mutex around its queue. In lcdd a single thread owns the port, so interleaving cannot happen by construction.
 3. **Write pattern.** The Python code writes the header on its own and the payload in chunks of `display_width·8` bytes. Over USB the byte stream is the same as with one combined write, and `lcdd bench` measures equal timings for large transfers (combined is about twice as fast for tiny ones, §10.2). The device nevertheless does not draw combined writes: a filmed benchmark run shows no change during all combined cases (§10.3). lcdd therefore writes the header on its own and the payload in chunks, like Python.
-   A likely explanation comes from upstream PR [mathoudebine/turing-smart-screen-python#1138](https://github.com/mathoudebine/turing-smart-screen-python/pull/1138) (issue #7, macOS): the firmware processes data **per 64-byte USB packet**. A short packet in the middle of the pixel data is drawn padded with stale bytes, and a zero-length packet is drawn as a duplicate packet; either puts the pixel stream out of step. A combined write puts the header and the first 58 payload bytes into one packet. Not verified on our device; probe step 5 of §10.3 does not fit it.
+   A likely explanation comes from upstream PR [mathoudebine/turing-smart-screen-python#1138](https://github.com/mathoudebine/turing-smart-screen-python/pull/1138) (issue #7, macOS): the firmware processes data **per 64-byte USB packet**. A short packet in the middle of the pixel data is drawn padded with stale bytes, and a zero-length packet is drawn as a duplicate packet; either puts the pixel stream out of step. A combined write puts the header and the first 58 payload bytes into one packet. Not verified on the tested module; probe step 5 of §10.3 does not fit it.
    On Linux, cdc-acm sends every `write()` as whole 64-byte packets plus at most one short packet at its end, and sends no zero-length packet unless the device has the `SEND_ZERO_PACKET` quirk. With the header in its own `write()` and payload chunks that are a multiple of 64 bytes (`BITMAP_CHUNK` = 2560 B, checked at compile time against `USB_PACKET`), the only short packet of a bitmap is its last one, past which nothing is drawn. This matches §10.4, where rectangles whose payload is not a multiple of 64 bytes (100×20, 1×1) were drawn correctly. The PR also reports that a pixel counter out of step swallows further commands, RESET included, as pixel data.
    To check the absence of zero-length packets: with `usbmon`, the bulk OUT URBs of a flush are 6 B (headers) and up to 2560 B (payload), none of length 0 (HW-TESTING §8.13).
 4. **Python drops the alpha channel** without compositing. lcdd composites onto the current framebuffer, so transparent PNGs draw correctly.
@@ -91,7 +91,7 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 6. **Orientation and throughput:** the amount of data is the same in every orientation (`w·h·2` bytes plus 6 bytes of header). Measured: 246.9 kB/s in portrait and 246.0 kB/s in landscape, no difference (§10.2).
 7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the orientation before `SCREEN_OFF` at init, and brightness only while the screen is on.
 8. **Unused commands.** The Python code also defines CLEAR (white, portrait only), TO_BLACK (untested) and SET_MIRROR. DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used. RESET is sent only on `POST /reset` (§4.7).
-9. **Lost bytes turn pixel data into commands** ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). Under sustained load the firmware loses bytes that USB has delivered and acknowledged; usbmon shows a correct stream from the host. The pixel counter of a bitmap then runs into the following bytes, and the firmware parses later pixel data as 6-byte commands, with the command code in byte 5 of each group. A captured case: one byte lost before a rectangle of colour `0x776E` (bytes `6E 77`) gave `SET_BRIGHTNESS` with values 278 and 477, and the display became much brighter. The protocol has no acknowledgement, so the loss cannot be detected. lcdd therefore sends no pixel byte equal to a command code (`proto::COMMAND_CODES`: the codes of §3.2, those of item 8, `DISPLAY_PIXELS`, `SET_MIRROR` (122) and the unnamed codes 40 and 41 of the Python implementation). In the high byte (`rrrrrggg`) red moves one step down, or up where that is not safe; in the low byte (`gggbbbbb`) blue moves at most two steps; green never changes (`proto::wire_pixel`). About 10 % of the RGB565 colours change (6 487 of 65 536); the desired FB, the panel FB and `GET /framebuffer` keep the exact values. On the display a changed colour takes the colour of a neighbouring step: in a ramp two or three neighbouring steps merge. Which steps merge depends on the other channel bits; with green 43 and red 0, blue steps 4–6 and 11–13 merge into one band each. Of the test patterns, `03_ramps` loses red step 5 (equal to step 4), and a few grays in `03_ramps`, `05_gamma` and `06_levels` move by one step; `17_command_codes` shows the effect (HW-TESTING §8.9, §8.14). A shifted bitmap can still be drawn wrong until its area changes again; header bytes are not changed, and firmware commands not listed in the Python implementation are not covered.
+9. **Lost bytes turn pixel data into commands** ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). Under sustained load the firmware loses bytes that USB has delivered and acknowledged; usbmon shows a correct stream from the host. The pixel counter of a bitmap then runs into the following bytes, and the firmware parses later pixel data as 6-byte commands, with the command code in byte 5 of each group. A captured case: one byte lost before a rectangle of color `0x776E` (bytes `6E 77`) gave `SET_BRIGHTNESS` with values 278 and 477, and the display became much brighter. The protocol has no acknowledgement, so the loss cannot be detected. lcdd therefore sends no pixel byte equal to a command code (`proto::COMMAND_CODES`: the codes of §3.2, those of item 8, `DISPLAY_PIXELS`, `SET_MIRROR` (122) and the unnamed codes 40 and 41 of the Python implementation). In the high byte (`rrrrrggg`) red moves one step down, or up where that is not safe; in the low byte (`gggbbbbb`) blue moves at most two steps; green never changes (`proto::wire_pixel`). About 10 % of the RGB565 colors change (6 487 of 65 536); the desired FB, the panel FB and `GET /framebuffer` keep the exact values. On the display a changed color takes the color of a neighboring step: in a ramp two or three neighboring steps merge. Which steps merge depends on the other channel bits; with green 43 and red 0, blue steps 4–6 and 11–13 merge into one band each. Of the test patterns, `03_ramps` loses red step 5 (equal to step 4), and a few grays in `03_ramps`, `05_gamma` and `06_levels` move by one step; `17_command_codes` shows the effect (HW-TESTING §8.9, §8.14). A shifted bitmap can still be drawn wrong until its area changes again; header bytes are not changed, and firmware commands not listed in the Python implementation are not covered.
 
 ## 4. Architecture
 
@@ -182,6 +182,7 @@ While the device is unplugged, the worker waits for its next open attempt; the s
 Reason: the display is powered by USB, and many computers keep USB powered while off or suspended (USB standby power). Without a `SCREEN_OFF` on exit the backlight stays on with a still image, which wastes power and, on an IPS panel, can leave retention (HW-TESTING §8.12). The same complaint appears in turing-smart-screen-python (issues #181, #531, #687, PR #1082).
 
 A dedicated signal thread with `sigwait()` would not need tokio, but blocking the signals in every thread needs `sigprocmask()`/`pthread_sigmask()`, which `rustix` offers only as unsafe functions of its `runtime` module, and lcdd has no `unsafe` code (§8). tokio's signal handling adds one package (`signal-hook-registry`) and about 45 kB to `lcdd`. It uses `sigaction()` and a `socketpair()`; `RestrictAddressFamilies=` in the unit restricts only `socket()`, and `@system-service` contains both calls (HW-TESTING §8.11 checks the stop in the sandbox).
+
 ### 4.7 Reset
 
 `POST /reset` sets `State::reset` as one change (a new `write_gen`). The worker handles it between flushes, so RESET never lands inside bitmap payload (§3.3 item 2):
@@ -195,9 +196,9 @@ If the device does not leave USB within 5 s, the port is closed and reopened all
 
 Stable device paths matter here: the device may come back as another `ttyACM` number, which only the `/dev/serial/` names follow (README, Device path).
 
-Use: the daemon cannot see when the panel content is wrong (§3.3 item 1). A reset gives a client or a sleep hook a way to bring the module to a known state without a replug, e.g. after a system resume, where turing-smart-screen-python reports corrupted content and lost orientation while the device stayed on USB (issues 591, 419, PR 1069).
+Use: the daemon cannot see when the panel content is wrong (§3.3 item 1). A reset gives a client or a sleep hook a way to bring the module to a known state without a replug, e.g. after a system resume, where turing-smart-screen-python reports corrupted content and lost orientation while the device stayed on USB (issues #591, #419, PR #1069).
 
-Risk: reports in turing-smart-screen-python say that a reset can leave some modules unusable until replugged. The Python program resets at every start unless `RESET_ON_STARTUP: false`, and its wiki recommends `false` for the Turing 3.5" with a separate mainboard. In issue 562 a rev. A module failed after about 30 minutes with the reset and ran 6 hours without it. In PR 1138 a reset at start left a unit ignoring drawing until it was replugged. lcdd therefore never resets on its own. Not yet tested on our module (HW-TESTING §8.15).
+Risk: reports in turing-smart-screen-python say that a reset can leave some modules unusable until replugged. The Python program resets at every start unless `RESET_ON_STARTUP: false`, and its wiki recommends `false` for the Turing 3.5" with a separate mainboard. In issue #562 a rev. A module failed after about 30 minutes with the reset and ran 6 hours without it. In PR #1138 a reset at start left a unit ignoring drawing until it was replugged. lcdd therefore never resets on its own. Not yet tested on the module used here (HW-TESTING §8.15).
 
 ## 5. Diff → rectangles
 
@@ -208,7 +209,7 @@ Cost model: `cost(rect) = C + 2·w·h` bytes, where `C` is the fixed cost of one
 1. **Row spans:** for every row, find the first and last changed pixel.
 2. **Bands:** join consecutive changed rows into bands with x range `[min x0, max x1]`.
 3. **Column-gap split:** inside a band, split at any run of unchanged columns wider than `C / (2·h)`.
-4. **Merge:** greedily merge neighbouring rectangles when `cost(bbox) ≤ cost(a) + cost(b)`.
+4. **Merge:** greedily merge neighboring rectangles when `cost(bbox) ≤ cost(a) + cost(b)`.
 5. **Cap:** if there are more than `MAX_RECTS` rectangles, use one rectangle per band instead; if there are still too many, a single bounding box. The merge in step 4 is skipped when there are more than `4·MAX_RECTS` pieces, to bound its quadratic cost.
 
 The algorithm is a pure function, `diff(desired, panel) -> Vec<Rect>`, and is unit-tested separately.
@@ -250,7 +251,7 @@ Status:
 ```json
 {"connected": true, "sub_revision": "USBMONITOR_3_5", "width": 320, "height": 480,
  "orientation": "portrait", "power": "on", "brightness": 50,
- "stats": {"flushes": 12, "commands": 30, "bytes": 401234, "connects": 1,
+ "stats": {"flushes": 12, "commands": 30, "bytes": 401234, "connects": 1, "resets": 0,
            "last_flush": {"rects": 1, "bytes": 2406, "ms": 10}}}
 ```
 
@@ -700,6 +701,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/http.rs` | tokio runtime and its shutdown, accept loop and connection limit, hyper server settings, REST routes, body limits, validation, Origin/Host checks | done, tests |
 | `src/mcp.rs` | MCP dispatcher, trait `Lcd`, tool definitions (used by `lcdd-mcp`) | done, tests (mock `Lcd`) |
 | `src/client.rs` | `HttpLcd`: `Lcd` over the REST API, minimal HTTP/1.1 client | done, tests |
+| `build.rs` | embeds the short git commit hash for `--version` (`LCDD_GIT_HASH`) | done |
 | `src/base64.rs` | base64 encode/decode for MCP image data | done, tests (RFC 4648 vectors) |
 | `src/bench.rs` | benchmark (feature `hw-tests`) | done |
 | `src/probe.rs` | interactive hardware checks (feature `hw-tests`) | done |
@@ -708,6 +710,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `contrib/bash-completion/lcdd`, `contrib/bash-completion/lcdd-mcp` | bash completions (need the `bash-completion` package) | done, `tests/completion.sh`; options checked by `cargo test` |
 | `tests/completion.sh` | test of the bash completions without a terminal | done |
 | `assets/splash.svg`, `assets/splash.png` | splash screen source and the embedded PNG | done |
+| `tools/lcd_clock.py` | analog clock over the HTTP API, standard library only | done |
 | `tools/anim.py` | animation over the HTTP API, shows the bytes sent per frame | done, tested against the simulated display |
 | `tools/testpat.py`, `assets/testpat_rgb565/` | panel test patterns (exact RGB565) and their generator | done |
 | `tools/codeshift.py`, `assets/testpat_rgb565/17_command_codes_320x480.png` | test pattern for the command code replacement (§3.3 item 9), standard library only | done, model checked against `proto::wire_pixel` |
@@ -715,5 +718,6 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `docs/hero.png` | README picture: rendering of the module with the splash screen | done |
 | `docs/API.md`, `docs/openapi.yaml` | HTTP API reference for client authors and LLMs; OpenAPI 3.1 | done, validated |
 | `CHANGELOG.md` | release notes; the version is set in `Cargo.toml` | done |
+| `.github/workflows/ci.yml`, `.github/dependabot.yml` | lints and tests of pull requests (the amd64 job of the release); weekly dependency updates | done |
 | `.github/workflows/release.yml` | release on version tags: lints, tests, static binaries for amd64, arm64 and armv7, with man pages and bash completions in the archive | done, cross builds and e2e (amd64; arm64 and armv7 under qemu) checked locally |
 | `rustfmt.toml` | code formatting (`cargo fmt`, line width 120) | – |

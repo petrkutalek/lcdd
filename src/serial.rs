@@ -17,11 +17,14 @@ const BAUD: u32 = 115_200;
 /// Read timeout in tenths of a second (termios VTIME).
 const READ_TIMEOUT_DS: u8 = 10;
 
+/// An open serial port in raw mode, used exclusively by this process.
 pub struct Port {
     file: File,
 }
 
 impl Port {
+    /// Opens `path` exclusively (`TIOCEXCL`) as a raw tty without flow control and
+    /// discards pending input and output.
     pub fn open(path: &Path) -> io::Result<Port> {
         // O_NONBLOCK only for open(): without CLOCAL set yet, open() could wait for carrier
         let file = OpenOptions::new()
@@ -52,6 +55,7 @@ impl Port {
         Ok(Port { file })
     }
 
+    /// Writes all of `data`.
     pub fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
         self.file.write_all(data)
     }
@@ -83,6 +87,7 @@ impl Port {
         Ok(filled)
     }
 
+    /// Discards data received but not read.
     pub fn flush_input(&self) -> io::Result<()> {
         tcflush(&self.file, QueueSelector::IFlush)?;
         Ok(())

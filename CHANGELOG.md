@@ -2,17 +2,21 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
-## Unreleased
+## 2.1.0 – 2026-12-06
+
+Features and fixes since 2.0.0, and a pre-release cleanup of code and documentation that changes no behavior of the daemon or the MCP bridge.
 
 - `--on-exit off|keep` (default `off`): on `SIGTERM` or `SIGINT` the daemon completes the transfer in progress, switches the screen off, backlight included, and exits with status 0. Before, it ended at once and the display stayed lit with its last content. `--on-exit keep` keeps that behavior apart from the exit status.
 - `POST /reset[?wait=0]`: sends RESET to the device. The device restarts and enumerates again; the daemon reconnects, initializes it and redraws the whole content with the current power state and brightness. `wait=1` waits up to 15 s for the redraw. New status field `stats.resets`.
 - The daemon releases the exclusive mode of the serial port (`TIOCNXCL`) before closing it. Before, reopening a tty that outlived the close failed with `EBUSY` for an unprivileged daemon, so it could not reconnect.
 - Serial port: no hardware flow control; RTS/CTS is cleared when the port is opened.
-- Pixel bytes equal to a device command code are sent with red one step or blue up to two steps away, so pixel data the firmware parses as commands after losing bytes cannot switch the display off or change its brightness ([#9](https://github.com/petrkutalek/lcdd/issues/9)). `GET /framebuffer` keeps the exact colours. Test pattern `17_command_codes` (`tools/codeshift.py`, HW-TESTING §8.14) shows the shift.
+- Pixel bytes equal to a device command code are sent with red one step or blue up to two steps away, so pixel data the firmware parses as commands after losing bytes cannot switch the display off or change its brightness ([#9](https://github.com/petrkutalek/lcdd/issues/9)). `GET /framebuffer` keeps the exact colors. Test pattern `17_command_codes` (`tools/codeshift.py`, HW-TESTING §8.14) shows the shift.
 - Payload chunk size is checked at compile time to be a multiple of the 64-byte USB packet; `docs/DESIGN.md` §3.3 describes the per-packet processing reported in turing-smart-screen-python PR #1138.
 - Image retention test (`docs/HW-TESTING.md` §8.12): 40 px checkerboards in `assets/retention/` and `tools/retention_exercise.sh`, which clears the ghost by filling the display with black and white in turn.
 - Man pages `lcdd(8)` and `lcdd-mcp(1)` (`contrib/man/`) and bash completions for both commands (`contrib/bash-completion/`), included in the release archives.
-- `--version` of `lcdd` and `lcdd-mcp` shows the short git commit hash of the build, e.g. `lcdd 2.0.0 (b293799)`, with `-dirty` (`b293799-dirty`) when tracked files differ from that commit; untracked files do not count. `build.rs` reads it with `git rev-parse`; the environment variable `LCDD_GIT_HASH` overrides it, and without git or a `.git` directory only the version is shown.
+- `--version` of `lcdd` and `lcdd-mcp` shows the short git commit hash of the build, e.g. `lcdd 2.1.0 (b293799)`, with `-dirty` (`b293799-dirty`) when tracked files differ from that commit; untracked files do not count. `build.rs` reads it with `git rev-parse`; the environment variable `LCDD_GIT_HASH` overrides it, and without git or a `.git` directory only the version is shown.
+- `tools/lcd_clock.py` shows English day names and the date as `YYYY-MM-DD`.
+- Code and documentation cleanup: consistent Rust idioms and doc comments, context managers in the Python tools and tests, American spelling throughout, corrected statements in the README (tokio is used), DESIGN, HW-TESTING (Rust 1.88; the §8.13 `/fill` example lacked `Content-Type`) and the man page; the release workflow checks out without persisted credentials.
 - HTTP API: `ms` in flush reports (`flush`, `stats.last_flush`) is an integer, the transfer duration rounded to the nearest millisecond (was a floating-point number).
 
 ## 2.0.0 – 2026-12-05

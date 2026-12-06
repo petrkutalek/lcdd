@@ -31,6 +31,8 @@ jobs:
             linker_package: gcc-arm-linux-gnueabihf
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Check that the tag matches the version in Cargo.toml
         run: |
@@ -105,6 +107,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@v8
         with:

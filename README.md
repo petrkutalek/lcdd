@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Drive a cheap 3.5" USB LCD from anything that speaks HTTP, or let an AI agent draw on it over MCP.</b><br>
-  Rust · no async runtime · only changed pixels go over the wire · hardened systemd unit
+  Rust · fixed number of threads · only changed pixels go over the wire · hardened systemd unit
 </p>
 
 HTTP daemon in Rust, with an optional MCP bridge, for the UsbMonitor 3.5" / Turing Smart Screen rev. A display, a 320×480 IPS LCD on USB CDC ACM (`/dev/ttyACM*`, VID `1a86`, PID `5722`).
@@ -38,7 +38,7 @@ The technical analysis, protocol description and diagrams are in [docs/DESIGN.md
 
 ## Status
 
-Version 2.0.0, see [CHANGELOG.md](CHANGELOG.md). `lcdd --version` and `lcdd-mcp --version` print it.
+Version 2.1.0, see [CHANGELOG.md](CHANGELOG.md). `lcdd --version` and `lcdd-mcp --version` print it.
 
 | Part | State |
 |---|---|
@@ -69,12 +69,12 @@ The binaries are `target/release/lcdd` (daemon; with `hw-tests` also bench and p
 
 ### Prebuilt binaries
 
-Every version tag (`v2.0.0`, …) builds a GitHub release with static binaries (musl, no runtime dependencies) for `amd64` (x86_64), `arm64` (AArch64, e.g. Raspberry Pi OS 64-bit) and `armv7` (32-bit ARM with hard float, e.g. Raspberry Pi OS 32-bit): `lcdd-VERSION-linux-ARCH.tar.gz` with `lcdd`, `lcdd-mcp`, the unit file, the man pages (`man/`) and the bash completions (`bash-completion/`), and a SHA-256 checksum. The workflow is [.github/workflows/release.yml](.github/workflows/release.yml); it also runs the lints, unit tests and the end-to-end test. These builds do not include `hw-tests`.
+Every version tag (`v2.1.0`, …) builds a GitHub release with static binaries (musl, no runtime dependencies) for `amd64` (x86_64), `arm64` (AArch64, e.g. Raspberry Pi OS 64-bit) and `armv7` (32-bit ARM with hard float, e.g. Raspberry Pi OS 32-bit): `lcdd-VERSION-linux-ARCH.tar.gz` with `lcdd`, `lcdd-mcp`, the unit file, the man pages (`man/`) and the bash completions (`bash-completion/`), and a SHA-256 checksum. The workflow is [.github/workflows/release.yml](.github/workflows/release.yml); it also runs the lints, unit tests and the end-to-end test. These builds do not include `hw-tests`.
 
 To publish a release, set the version in `Cargo.toml` and in the `.TH` lines of both man pages (`cargo test` checks that they match), add its section to `CHANGELOG.md`, then:
 
 ```bash
-git tag v2.0.0 && git push origin v2.0.0
+git tag v2.1.0 && git push origin v2.1.0
 ```
 
 ### Install
@@ -149,11 +149,12 @@ Needs a build with `--features hw-tests`.
 ./target/release/lcdd probe /dev/ttyACM0
 ```
 
-Watch the display and answer each question. The probe checks three things that the protocol source does not document:
+Watch the display and answer each question. The probe checks behavior that the protocol source does not document:
 
 - whether `SCREEN_OFF` switches the backlight off completely,
 - whether a bitmap sent while the screen is off is kept and shown after `SCREEN_ON`,
-- whether brightness 0 % is dark or only dim.
+- whether brightness 0 % is dark or only dim,
+- whether a bitmap is drawn when its payload, or header and payload together, are written in one `write()`.
 
 The answers determined how the daemon turns the display on without showing the white power-up screen or a partly drawn frame (see [docs/DESIGN.md](docs/DESIGN.md#44-power-states)).
 
@@ -228,7 +229,7 @@ mandoc -T lint -W warning contrib/man/lcdd.8 contrib/man/lcdd-mcp.1 && bash test
 
 `tests/completion.sh` calls the completion functions with prepared command lines, without a terminal. `cargo test` checks that every option in `--help` appears in the man page and the completion of each binary, and that the man pages carry the crate version.
 
-The end-to-end test starts the daemon against a simulated display on a pseudo-terminal. The simulated display decodes the protocol and keeps its own framebuffer. The test checks pixel equality with `/framebuffer`, command order around power on/off, the error codes, the HTTP connection limits (keep-alive, timeouts, body and header sizes, connection count), the MCP bridge (`lcdd-mcp`, which must be next to `lcdd`) and reconnect after a simulated unplug.
+The end-to-end test starts the daemon against a simulated display on a pseudo-terminal. The simulated display decodes the protocol and keeps its own framebuffer. The test checks pixel equality with `/framebuffer`, command order around power on/off, the error codes, the HTTP connection limits (keep-alive, timeouts, body and header sizes, connection count), the MCP bridge (`lcdd-mcp`, which must be next to `lcdd`), reconnect after a simulated unplug, the splash screen, `POST /reset` with a simulated re-enumeration, and what the daemon sends when it stops (`--on-exit`).
 
 ## MCP
 
@@ -243,7 +244,7 @@ The separate binary `lcdd-mcp` is an MCP server that bridges MCP clients to the 
 | `fill_rect` | rectangle in one color `RRGGBB` |
 | `refresh` | full redraw |
 
-There is no text tool: the client renders text into a PNG.
+There is no text tool: the client renders text into a PNG. `POST /reset` has no MCP tool.
 
 Usage: `lcdd-mcp [--daemon ADDR:PORT]` (default `127.0.0.1:8523`; also `--help`, `--version`; man page `lcdd-mcp(1)`). The MCP client starts it as a local process.
 
