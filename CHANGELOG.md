@@ -10,7 +10,7 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 - Payload chunk size is checked at compile time to be a multiple of the 64-byte USB packet; `docs/DESIGN.md` §3.3 describes the per-packet processing reported in turing-smart-screen-python PR #1138.
 - Image retention test (`docs/HW-TESTING.md` §8.12): 40 px checkerboards in `assets/retention/` and `tools/retention_exercise.sh`, which clears the ghost by filling the display with black and white in turn.
 - Man pages `lcdd(8)` and `lcdd-mcp(1)` (`contrib/man/`) and bash completions for both commands (`contrib/bash-completion/`), included in the release archives.
-- `--version` of `lcdd` and `lcdd-mcp` shows the short git commit hash of the build, e.g. `lcdd 2.0.0 (b293799)`. `build.rs` reads it with `git rev-parse`; the environment variable `LCDD_GIT_HASH` overrides it, and without git or a `.git` directory only the version is shown.
+- `--version` of `lcdd` and `lcdd-mcp` shows the short git commit hash of the build, e.g. `lcdd 2.0.0 (b293799)`, with `-dirty` (`b293799-dirty`) when tracked files differ from that commit; untracked files do not count. `build.rs` reads it with `git rev-parse`; the environment variable `LCDD_GIT_HASH` overrides it, and without git or a `.git` directory only the version is shown.
 - HTTP API: `ms` in flush reports (`flush`, `stats.last_flush`) is an integer, the transfer duration rounded to the nearest millisecond (was a floating-point number).
 
 ## 2.0.0 – 2026-12-05

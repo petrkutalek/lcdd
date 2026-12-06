@@ -1,5 +1,6 @@
-//! Embeds the short git commit hash of the build in `LCDD_GIT_HASH`
-//! (empty when the source is not a git checkout or git is not installed).
+//! Embeds the short git commit hash of the build in `LCDD_GIT_HASH`, with `-dirty` when
+//! tracked files differ from that commit (empty when the source is not a git checkout
+//! or git is not installed).
 
 use std::path::Path;
 use std::process::Command;
@@ -30,12 +31,25 @@ fn main() {
             println!("cargo:rerun-if-changed={p}");
         }
     }
+    // rerun when a tracked file changes, so that `-dirty` appears and disappears;
+    // untracked files are ignored, as by `git describe --dirty`
+    if let Some(files) = git(&["ls-files", "-z"]) {
+        for f in files.split('\0').filter(|f| !f.is_empty()) {
+            println!("cargo:rerun-if-changed={f}");
+        }
+    }
 
     // LCDD_GIT_HASH set in the environment wins: builds from a source archive without .git
     let hash = std::env::var("LCDD_GIT_HASH")
         .ok()
         .filter(|h| !h.is_empty())
-        .or_else(|| git(&["rev-parse", "--short=7", "HEAD"]))
+        .or_else(|| {
+            let hash = git(&["rev-parse", "--short=7", "HEAD"])?;
+            // any output means modified, staged or deleted tracked files; a failure
+            // leaves the flag out rather than guessing
+            let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some();
+            Some(if dirty { format!("{hash}-dirty") } else { hash })
+        })
         .unwrap_or_default();
     println!("cargo:rustc-env=LCDD_GIT_HASH={hash}");
 }
