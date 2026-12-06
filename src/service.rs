@@ -8,11 +8,12 @@
 use std::io::Cursor;
 use std::panic;
 use std::sync::Arc;
+use std::time::Duration;
 
 use image::{ImageFormat, ImageReader, Limits};
 use serde::{Deserialize, Serialize};
 
-use crate::constants::{DISPLAY, ORIENTATION, WAIT_TIMEOUT};
+use crate::constants::{DISPLAY, ORIENTATION, RESET_WAIT_TIMEOUT, WAIT_TIMEOUT};
 use crate::proto::{Orientation, Rect, rgb565};
 use crate::worker::{FlushReport, Power, Shared, State, Stats};
 
@@ -145,6 +146,19 @@ impl Service {
         self.finish(generation, wait).await
     }
 
+    /// Restarts the device (RESET). It leaves USB and enumerates again; the worker reopens
+    /// it, runs INIT and redraws the full frame with the current power and brightness.
+    /// `wait` returns after that redraw, or with `Timeout` after `RESET_WAIT_TIMEOUT`.
+    /// While the device is disconnected nothing is sent: the next connect re-initializes it.
+    pub async fn reset(&self, wait: bool) -> Result<DrawResult, Error> {
+        let generation = self.change(|st| st.reset = true);
+        if !wait {
+            return Ok(DrawResult { flushed: false, flush: None });
+        }
+        let report = self.wait_within(generation, RESET_WAIT_TIMEOUT).await?;
+        Ok(DrawResult { flushed: true, flush: Some(report) })
+    }
+
     /// The desired framebuffer as PNG.
     pub async fn screenshot_png(&self) -> Vec<u8> {
         let rgb = self.shared.lock().desired.to_rgb8();
@@ -173,8 +187,12 @@ impl Service {
     /// Waits until the change `generation` has been handed to the device and returns the
     /// report of the flush that carried it.
     async fn wait_for(&self, generation: u64) -> Result<FlushReport, Error> {
+        self.wait_within(generation, WAIT_TIMEOUT).await
+    }
+
+    async fn wait_within(&self, generation: u64, timeout: Duration) -> Result<FlushReport, Error> {
         let mut flushes = self.shared.subscribe_flushes();
-        let waited = tokio::time::timeout(WAIT_TIMEOUT, flushes.wait_for(|log| log.generation() >= generation)).await;
+        let waited = tokio::time::timeout(timeout, flushes.wait_for(|log| log.generation() >= generation)).await;
         match waited {
             Ok(Ok(log)) => Ok(log.report_for(generation)),
             // the worker never drops its sender; treat it like a device that does not answer
