@@ -23,10 +23,18 @@ prepare() {
   cd "$pkgname-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc --print host-tuple)"
-  # the unit in contrib/ is written for /usr/local and the Debian group dialout
+  # the unit in contrib/ is written for /usr/local and the Debian group dialout; the
+  # packaged unit allows loopback only, the local subnet is added in a drop-in
   sed -i -e 's|/usr/local/bin/lcdd|/usr/bin/lcdd|' \
     -e 's|^SupplementaryGroups=dialout$|SupplementaryGroups=uucp|' \
+    -e 's|^# network: TCP on loopback and the local subnet;.*$|# network: TCP on loopback; add the local subnet with IPAddressAllow= in a drop-in|' \
+    -e '/^IPAddressAllow=192\.168\.0\.0\/16$/d' \
     contrib/lcdd.service
+  # fail if the unit in contrib/ no longer matches the edits above
+  grep -q '^ExecStart=/usr/bin/lcdd ' contrib/lcdd.service
+  grep -q '^SupplementaryGroups=uucp$' contrib/lcdd.service
+  test "$(grep -c '^IPAddressAllow=' contrib/lcdd.service)" -eq 1
+  grep -q '^IPAddressAllow=localhost$' contrib/lcdd.service
 }
 
 build() {

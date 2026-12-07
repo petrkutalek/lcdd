@@ -1,16 +1,24 @@
 post_install() {
   cat <<'MSG'
-==> lcdd.service names one display by its USB port. Before enabling it:
+==> lcdd.service names one display by its USB port and allows clients from
+    localhost only (the HTTP API has no authentication). Set your device and
+    network in a drop-in; it is kept on upgrade:
       ls -l /dev/serial/by-path/
-      systemctl edit --full lcdd.service
-    set the device path in ExecStart= and its device unit
-    (systemd-escape -p --suffix=device PATH) in After= and WantedBy=.
-    Network access (the HTTP API has no authentication): the unit allows
-    clients from localhost and IPAddressAllow=192.168.0.0/16. Narrow that
-    subnet to your network, or for local use only remove that line and set
-    --listen 127.0.0.1:8523 in ExecStart=; keep IPAddressDeny=any. Then:
+      systemd-escape -p --suffix=device /dev/serial/by-path/NAME
+      systemctl edit lcdd.service
+    with the device path PATH, its device unit DEVICE and your subnet:
+      [Unit]
+      After=DEVICE
+      [Service]
+      ExecStart=
+      ExecStart=/usr/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash PATH
+      IPAddressAllow=192.168.1.0/24
+      [Install]
+      WantedBy=
+      WantedBy=DEVICE
+    IPAddressAllow= adds to localhost; for local use only leave it out and
+    set --listen 127.0.0.1:8523. Then:
       systemctl enable --now lcdd.service
-    See /usr/share/doc/lcdd/README.md, sections "Network access" and
-    "Install the unit".
+    See /usr/share/doc/lcdd/README.md, section "systemd".
 MSG
 }

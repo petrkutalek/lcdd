@@ -99,10 +99,34 @@ They complete the options and their fixed values (`--initial-power` modes, `--br
 
 ### Arch Linux
 
-[contrib/arch/PKGBUILD](contrib/arch/PKGBUILD) builds an x86_64 package from the source archive of a release tag with `makepkg`. It runs the unit tests and installs the binaries to `/usr/bin`, the man pages, the bash completions, the unit file and the license. In the packaged unit the binary path is `/usr/bin/lcdd` and the group is `uucp`; the device path still has to be set (see [Install the unit](#install-the-unit)), with `systemctl edit --full lcdd.service` instead of copying the file to `/etc/systemd/system/`.
+[contrib/arch/PKGBUILD](contrib/arch/PKGBUILD) builds an x86_64 package from the source archive of a release tag with `makepkg`. It runs the unit tests and installs the binaries to `/usr/bin`, the man pages, the bash completions, the unit file and the license. In the packaged unit the binary path is `/usr/bin/lcdd`, the group is `uucp` and `IPAddressAllow=` lists only `localhost`. The device and the network are set in a drop-in, which an upgrade keeps:
 
 ```bash
 cd contrib/arch && make install
+```
+
+```bash
+sudo systemctl edit lcdd.service
+```
+
+```ini
+[Unit]
+After=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
+
+[Service]
+ExecStart=
+ExecStart=/usr/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
+IPAddressAllow=192.168.1.0/24
+
+[Install]
+WantedBy=
+WantedBy=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
+```
+
+Use your device path and its device unit (see [Install the unit](#install-the-unit), steps 1 and 2) and your subnet. `IPAddressAllow=` adds to `localhost`; the empty `ExecStart=` and `WantedBy=` clear the values of the packaged unit. For local use only, leave out `IPAddressAllow=` and set `--listen 127.0.0.1:8523`. Then:
+
+```bash
+sudo systemctl enable --now lcdd.service
 ```
 
 [contrib/arch/Makefile](contrib/arch/Makefile) wraps the commands: `make` builds the package, `make install` builds and installs it, `make srcinfo` writes `.SRCINFO` for the AUR, `make lint` runs `namcap`, `make clean` removes the build output, the downloaded source archive and `.SRCINFO`. For another release, set `pkgver` and run `make sums` (`updpkgsums` from the package `pacman-contrib`).
