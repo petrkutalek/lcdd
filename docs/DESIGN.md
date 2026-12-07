@@ -624,7 +624,7 @@ The server is stateless: tools only, no resources, prompts, sessions or server-i
 
 ### 11.1 Interface
 
-The dispatcher (`src/mcp.rs`) works on the trait `Lcd`, defined in the same file; the types `Status`, `DrawResult` and `Error` come from `src/service.rs`:
+The dispatcher (`src/bin/lcdd-mcp/mcp.rs`) works on the trait `Lcd`, defined in the same file; the types `Status`, `DrawResult` and `Error` come from `src/service.rs`:
 
 ```rust
 pub trait Lcd: Send + Sync {
@@ -638,7 +638,7 @@ pub trait Lcd: Send + Sync {
 }
 ```
 
-It is implemented by `HttpLcd` (`src/client.rs`), a client of the REST API, and by a mock in the unit tests of `src/mcp.rs`.
+It is implemented by `HttpLcd` (`src/bin/lcdd-mcp/client.rs`), a client of the REST API, and by a mock in the unit tests of `src/bin/lcdd-mcp/mcp.rs`.
 
 `HttpLcd` maps the REST status codes to `Error`: `400` → `BadRequest`, `415` → `UnsupportedMedia`, `422` → `Unprocessable`, `503` → `Timeout`; any other status and connection failures → `Unavailable`. The bridge reports all of them as tool errors.
 
@@ -692,7 +692,7 @@ lcdd-mcp [--daemon ADDR:PORT]      (default 127.0.0.1:8523; also --help, --versi
 - Ends with exit code 0 when stdin is closed.
 - Forwards each tool call to the REST API through a minimal HTTP/1.1 client on `std::net::TcpStream` (one connection per call, `Connection: close`, `Content-Length` or chunked responses, 2 s connect timeout, 15 s I/O timeout, 16 MiB response limit).
 - Has no access to the serial port. If the daemon is not reachable, tool calls return `isError: true` and the bridge keeps running.
-- Built from the same cargo package (`src/bin/lcdd-mcp.rs`) as a second binary.
+- Built from the same cargo package (`src/bin/lcdd-mcp/`) as a second binary. Its own modules (`mcp`, `client`, `base64`) live in that directory and are not part of the library, so the daemon does not compile them.
 
 ### 11.5 Client configuration
 
@@ -730,9 +730,12 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 
 | File | Content | State |
 |---|---|---|
-| `src/lib.rs` | library crate shared by both binaries | done |
+| `src/lib.rs` | library crate shared by both binaries (daemon and the types used by the bridge) | done |
 | `src/main.rs` | `lcdd` binary: daemon, bench, probe | done |
-| `src/bin/lcdd-mcp.rs` | MCP bridge: stdio ↔ REST | done, e2e-tested |
+| `src/bin/lcdd-mcp/main.rs` | MCP bridge: stdio ↔ REST | done, e2e-tested |
+| `src/bin/lcdd-mcp/mcp.rs` | MCP dispatcher, trait `Lcd`, tool definitions | done, tests (mock `Lcd`) |
+| `src/bin/lcdd-mcp/client.rs` | `HttpLcd`: `Lcd` over the REST API, minimal HTTP/1.1 client | done, tests |
+| `src/bin/lcdd-mcp/base64.rs` | base64 encode/decode for MCP image data | done, tests (RFC 4648 vectors) |
 | `src/cli.rs` | argument parsing | done, tests |
 | `src/constants.rs` | fixed parameters (orientation, `C`, chunk size, timeouts, splash) | done |
 | `src/proto.rs` | command encoding, `Rect`, RGB565 | done, tests |
@@ -743,10 +746,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/signal.rs` | `SIGTERM`/`SIGINT` as a future (§4.6) | done, e2e-tested |
 | `src/service.rs` | async service layer (`Service`), waiting for flushes, decoding and encoding off the runtime threads, types shared with the MCP bridge, color and image-format parsing | done, tests |
 | `src/http.rs` | tokio runtime and its shutdown, accept loop and connection limit, hyper server settings, REST routes, body limits, validation, Origin/Host checks | done, tests |
-| `src/mcp.rs` | MCP dispatcher, trait `Lcd`, tool definitions (used by `lcdd-mcp`) | done, tests (mock `Lcd`) |
-| `src/client.rs` | `HttpLcd`: `Lcd` over the REST API, minimal HTTP/1.1 client | done, tests |
 | `build.rs` | embeds the short git commit hash for `--version` (`LCDD_GIT_HASH`) | done |
-| `src/base64.rs` | base64 encode/decode for MCP image data | done, tests (RFC 4648 vectors) |
 | `src/bench.rs` | benchmark (feature `hw-tests`) | done |
 | `src/probe.rs` | interactive hardware checks (feature `hw-tests`) | done |
 | `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp`, `POST /reset` with a simulated re-enumeration and the stop (`--on-exit`) | done |

@@ -1,16 +1,14 @@
-//! lcdd: HTTP daemon for the Turing Smart Screen / UsbMonitor 3.5" (rev. A) USB LCD,
-//! and the MCP bridge `lcdd-mcp`. Both binaries are built from this library.
+//! lcdd: HTTP daemon for the Turing Smart Screen / UsbMonitor 3.5" (rev. A) USB LCD.
+//! Library shared by the `lcdd` binary and the MCP bridge `lcdd-mcp`; the bridge's own
+//! modules live in `src/bin/lcdd-mcp/`.
 
-pub mod base64;
 #[cfg(feature = "hw-tests")]
 pub mod bench;
 pub mod cli;
-pub mod client;
 pub mod constants;
 pub mod diff;
 pub mod fb;
 pub mod http;
-pub mod mcp;
 #[cfg(feature = "hw-tests")]
 pub mod probe;
 pub mod proto;
