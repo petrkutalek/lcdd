@@ -125,7 +125,8 @@ Plug the display in. It shows its white power-up screen. Then start the daemon:
 Expected:
 - Log lines `listening on http://127.0.0.1:8523` and `connected to /dev/ttyACM0 (USBMONITOR_3_5)`.
 - The white screen goes dark within a fraction of a second.
-- The screen stays dark (`--initial-power first-image`).
+- The screen stays dark (`--initial-power first-image`), also in a dark room: no backlight glow. INIT sends `SET_MIRROR` before `SET_ORIENTATION` and `SCREEN_OFF` (DESIGN §4.4); a lit backlight here would mean that it has to move.
+- The first image (§8.2) is not mirrored: `01_geometry` (§8.9) shows its corners in the expected places.
 
 ```bash
 curl -s http://127.0.0.1:8523/status

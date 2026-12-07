@@ -2,6 +2,11 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
+## Unreleased
+
+- At connect, reconnect and after `POST /reset` the daemon sends `SET_MIRROR` with mode 0 (normal) before the orientation, as the manufacturer's TURZX Studio does at every start. A mirror mode left on the module by another program no longer shows lcdd's content mirrored. The end-to-end simulator decodes `SET_MIRROR`.
+- `docs/DESIGN.md` §3.4 compares the protocol with the manufacturer's description (TurzxOpenSource `docs/serial-protocol.md`): the CDC ACM interface (not CH340), the full-frame time (1.25 s measured, not 27 s), the probe code 255, the start-up order and its delays.
+
 ## 2.1.0 – 2026-12-06
 
 Features and fixes since 2.0.0, and a pre-release cleanup of code and documentation that changes no behavior of the daemon or the MCP bridge.
