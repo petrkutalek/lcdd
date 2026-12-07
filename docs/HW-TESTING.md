@@ -142,7 +142,7 @@ curl -s --data-binary @full.png -H 'Content-Type: image/png' 'http://127.0.0.1:8
 
 Expected:
 - The screen turns on showing the complete picture, without a white flash and without a visible top-to-bottom drawing.
-- The response is `"flushed":true` with `"bytes":307218` (frame 307 206 B, `SCREEN_ON` and `SET_BRIGHTNESS` 6 B each) and `"ms"` around 1290 (frame 1250 ms, 10 ms pauses after its header, its pixels, `SCREEN_ON` and `SET_BRIGHTNESS`).
+- The response is `"flushed":true` with `"bytes":307212` (frame 307 206 B, `SET_BRIGHTNESS` 6 B; it switches the screen on, no `SCREEN_ON` is sent) and `"ms"` around 1280 (frame 1250 ms, 10 ms pauses after its header, its pixels and `SET_BRIGHTNESS`).
 
 ### 8.3 Partial updates
 
@@ -253,7 +253,8 @@ Check in a dark room; the backlight glow of a black screen is hard to see in day
    curl -s -H 'Content-Type: application/json' -d '{"on": false}' http://127.0.0.1:8523/power
    ```
    Expected: on at 80 % brightness, then completely dark.
-6. Unplug and replug the USB cable while the display is off. Expected: white power-up screen, then completely dark.
+6. Switch on and off once more, without changing the brightness (the daemon sends only `SET_BRIGHTNESS` to switch on, then `SCREEN_OFF`): repeat both commands of step 5. Expected: on at 80 %, with the content, then completely dark.
+7. Unplug and replug the USB cable while the display is off. Expected: white power-up screen, then completely dark.
 
 ### 8.9 Panel test patterns
 
@@ -535,7 +536,7 @@ time curl -s -X POST http://127.0.0.1:8523/reset
 
 Expected:
 - The display goes white or dark for a few seconds (restart), then shows the same content as before, with the orange bar, at the same brightness.
-- `"flushed":true`, `"bytes":307218` (screen on), `real` well below 15 s.
+- `"flushed":true`, `"bytes":307212` (screen on), `real` well below 15 s.
 - The log shows `reset sent, device left USB after N ms; reconnecting`, then `connected to ...`. `dmesg` shows the USB disconnect and the new enumeration; note whether the tty name changed.
 - `GET /status`: `stats.resets` is 1, `stats.connects` grew by 1.
 

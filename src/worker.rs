@@ -389,16 +389,16 @@ impl Worker {
             || (st.power == Power::On && self.applied_brightness != Some(st.brightness))
     }
 
-    /// Order: screen off first, pixels while the screen state is unchanged, screen on,
-    /// brightness last. The panel keeps pixels sent while it is off (verified with
-    /// `lcdd probe`), so turning on never shows a partially drawn frame.
+    /// Order: screen off first, pixels while the screen state is unchanged, brightness last.
+    /// The panel keeps pixels sent while it is off (verified with `lcdd probe`), so turning
+    /// on never shows a partially drawn frame.
     ///
-    /// SET_BRIGHTNESS is sent only while the screen is on. Measured on the device: a
-    /// SET_BRIGHTNESS sent while the screen is off switches the screen on again, backlight
-    /// and content (register 110 is "wake / backlight" in the manufacturer's document), and a later SCREEN_OFF leaves
-    /// the backlight lit until SET_BRIGHTNESS has been sent with the screen on
-    /// (docs/DESIGN.md §3.3). A brightness change made while off is
-    /// kept and sent right after SCREEN_ON.
+    /// SET_BRIGHTNESS switches the screen on: measured on the device, it lights the backlight
+    /// and shows the content, and a later SCREEN_OFF switches both off (register 110 is
+    /// "wake / backlight" in the manufacturer's document; docs/DESIGN.md §3.3 item 7). It is
+    /// therefore sent only when the screen should be on, and it is how the screen is turned
+    /// on, also when the level did not change. A brightness change made while off is kept
+    /// and sent when the screen is turned on.
     fn send(&mut self, want_on: bool, brightness: u8, pieces: &[(Rect, Vec<u16>)]) -> std::io::Result<(u64, usize)> {
         let port = self.port.as_mut().expect("connected");
         let mut commands = 0;
@@ -425,15 +425,12 @@ impl Worker {
             bytes += HEADER_LEN + payload.len();
         }
 
-        if want_on && self.applied_on != Some(true) {
-            port.send(&proto::screen_on(), SEND_GAP)?;
-            self.applied_on = Some(true);
-            commands += 1;
-            bytes += HEADER_LEN;
-        }
-        if want_on && self.applied_brightness != Some(brightness) {
+        // SET_BRIGHTNESS also switches the screen on (backlight and content), so it is the
+        // only command that turns the screen on; no SCREEN_ON is sent
+        if want_on && (self.applied_on != Some(true) || self.applied_brightness != Some(brightness)) {
             // the level is validated before it reaches the state
             port.send(&proto::brightness(brightness).expect("brightness 0..100"), SEND_GAP)?;
+            self.applied_on = Some(true);
             self.applied_brightness = Some(brightness);
             commands += 1;
             bytes += HEADER_LEN;

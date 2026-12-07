@@ -46,6 +46,13 @@ MAX_CONNECTIONS = 32
 # command codes that no pixel byte may carry (proto::COMMAND_CODES, issue #9)
 # commands the daemon sends when it (re)connects, in this order
 INIT = ["HELLO", ("MIRROR", 0), ("ORIENTATION", 0, 320, 480), "OFF"]
+
+
+def woken(fake):
+    """True once the daemon has switched the screen on: SET_BRIGHTNESS does it, no SCREEN_ON is sent."""
+    return any(isinstance(e, tuple) and e[0] == "BRIGHTNESS" for e in fake.events)
+
+
 COMMAND_CODES = {40, 41, 69, 101, 102, 103, 108, 109, 110, 121, 122, 195, 197}
 
 
@@ -407,10 +414,10 @@ def splash_test(binary, link):
                           stderr=subprocess.DEVNULL) as proc:
         try:
             wait_until(connected, "splash daemon connected")
-            wait_until(lambda: "ON" in fake.events, "screen on with splash")
+            wait_until(lambda: woken(fake), "screen on with splash")
             ev = fake.take_events()
-            check("splash: init, full frame, ON, brightness", ev[:4] == INIT
-                  and ("BITMAP", 0, 0, 320, 480) in ev and ev[-2] == "ON" and ev[-1][0] == "BRIGHTNESS", ev)
+            check("splash: init, full frame, brightness (switches on)", ev[:4] == INIT
+                  and ev[-2] == ("BITMAP", 0, 0, 320, 480) and ev[-1][0] == "BRIGHTNESS" and "ON" not in ev, ev)
             fb = daemon_fb()
             check("splash: framebuffers equal", fake.fb == on_panel(fb))
             check("splash: some pixels needed a change", on_panel(fb) != fb)
@@ -447,7 +454,7 @@ def stop_during_flush_test(binary, link):
     with daemon_on(binary, link) as proc:
         try:
             wait_until(connected, "daemon connected")
-            wait_until(lambda: "ON" in fake.events, "screen on")
+            wait_until(lambda: woken(fake), "screen on")
             fake.take_events()
             s, _ = request("POST", "/refresh?wait=0")
             proc.send_signal(signal.SIGTERM)
@@ -469,7 +476,7 @@ def stop_keep_test(binary, link):
     with daemon_on(binary, link, "--on-exit", "keep") as proc:
         try:
             wait_until(connected, "daemon connected")
-            wait_until(lambda: "ON" in fake.events, "screen on")
+            wait_until(lambda: woken(fake), "screen on")
             fake.take_events()
             proc.send_signal(signal.SIGINT)
             code = proc.wait(timeout=5)
@@ -507,7 +514,7 @@ def reset_test(binary, link):
                            link], stderr=subprocess.DEVNULL) as proc:
         try:
             wait_until(connected, "reset daemon connected")
-            wait_until(lambda: "ON" in fake.events, "screen on")
+            wait_until(lambda: woken(fake), "screen on")
             post_json("/fill", {"x": 5, "y": 5, "w": 30, "h": 30, "color": "ff00ff"})
             post_json("/power", {"on": False})
             fake.take_events()
@@ -529,8 +536,8 @@ def reset_test(binary, link):
             check("reset wait=0 -> 202", s == 202 and not r["flushed"], (s, r))
             wait_until(lambda: "BRIGHTNESS" in [e[0] for e in fake.events if isinstance(e, tuple)], "redraw")
             ev = fake.take_events()
-            check("reset: screen on again with the brightness", ev[:1] == ["RESET"] and ev[-3:] ==
-                  [("BITMAP", 0, 0, 320, 480), "ON", ("BRIGHTNESS", 153)], ev)
+            check("reset: screen on again with the brightness", ev[:1] == ["RESET"] and ev[-2:] ==
+                  [("BITMAP", 0, 0, 320, 480), ("BRIGHTNESS", 153)], ev)
 
             # a device that stays on USB is reopened after the hang-up timeout (5 s)
             fake.reenumerate = False
@@ -548,7 +555,7 @@ def reset_test(binary, link):
             s, _ = request("POST", "/reset?wait=0")
             fake.plug()
             wait_until(connected, "reconnect")
-            wait_until(lambda: "ON" in fake.events, "screen on after reconnect")
+            wait_until(lambda: woken(fake), "screen on after reconnect")
             ev = fake.take_events()
             st = request("GET", "/status")[1]
             check("reset while disconnected: no RESET sent", s == 202 and "RESET" not in ev
@@ -651,8 +658,8 @@ def run_tests(fake, mcp_binary):
     check("flush ms is an integer", type(r["flush"]["ms"]) is int and r["flush"]["ms"] >= 0, r)
     check("last_flush ms is an integer", type(request("GET", "/status")[1]["stats"]["last_flush"]["ms"]) is int)
     ev = fake.take_events()
-    check("bitmap, then ON, then brightness 40 %", ev[-2:] == ["ON", ("BRIGHTNESS", 153)]
-          and any(e[0] == "BITMAP" for e in ev[:-2] if isinstance(e, tuple)), ev)
+    check("bitmap, then brightness 40 % (switches on), no SCREEN_ON", ev[-1] == ("BRIGHTNESS", 153)
+          and "ON" not in ev and any(e[0] == "BITMAP" for e in ev[:-1] if isinstance(e, tuple)), ev)
     check("only the changed area sent", ("BITMAP", 10, 20, 40, 30) in ev, ev)
     check("framebuffers equal after alpha image", fake.fb == on_panel(daemon_fb()))
     check("status power on", request("GET", "/status")[1]["power"] == "on")
@@ -699,10 +706,16 @@ def run_tests(fake, mcp_binary):
     check("brightness while off: stored, nothing sent", s == 200 and st["brightness"] == 20 and ev == [], (s, st, ev))
     s, st = post_json("/power", {"on": True})
     ev = fake.take_events()
-    check("power on: ON, then the stored brightness", s == 200 and st["power"] == "on"
-          and ev == ["ON", ("BRIGHTNESS", 204)], (s, st, ev))
+    check("power on: the stored brightness only (switches on)", s == 200 and st["power"] == "on"
+          and ev == [("BRIGHTNESS", 204)], (s, st, ev))
     s, st = post_json("/brightness", {"level": 30})
     check("brightness 30 % -> 178", s == 200 and ("BRIGHTNESS", 178) in fake.take_events(), (s, st))
+    post_json("/power", {"on": False})
+    ev_off = fake.take_events()
+    s, st = post_json("/power", {"on": True})
+    ev = fake.take_events()
+    check("power off, on with unchanged brightness: OFF, then brightness only", ev_off == ["OFF"]
+          and ev == [("BRIGHTNESS", 178)], (ev_off, ev))
 
     # error codes
     tiny = png(Image.new("RGB", (2, 2)))
@@ -754,10 +767,10 @@ def run_tests(fake, mcp_binary):
     fake.fb = [0] * (W * H)
     fake.plug()
     wait_until(connected, "reconnect")
-    wait_until(lambda: "ON" in fake.events, "screen on after reconnect")
+    wait_until(lambda: woken(fake), "screen on after reconnect")
     ev = fake.take_events()
-    check("reconnect: init, full redraw, ON, brightness", ev[:4] == INIT
-          and ("BITMAP", 0, 0, 320, 480) in ev and ev[-2] == "ON" and ev[-1][0] == "BRIGHTNESS", ev)
+    check("reconnect: init, full redraw, brightness (switches on)", ev[:4] == INIT
+          and ev[-2] == ("BITMAP", 0, 0, 320, 480) and ev[-1][0] == "BRIGHTNESS" and "ON" not in ev, ev)
     after = daemon_fb()
     check("framebuffers equal after reconnect", fake.fb == on_panel(after))
     check("change made while disconnected is shown", after != before)

@@ -53,5 +53,5 @@
   <text x="588" y="150" class="s">/power off</text>
 
   <text x="20" y="372" class="s">reconnect: INIT, then back to the state before the disconnect (not to --initial-power).</text>
-  <text x="20" y="390" class="s">"turn on" = draw the full frame while off, then SCREEN_ON and brightness (the device keeps bitmaps sent while off, lcdd probe step 2).</text>
+  <text x="20" y="390" class="s">"turn on" = draw the full frame while off, then SET_BRIGHTNESS, which switches the screen on (bitmaps sent while off are kept).</text>
 </svg>
