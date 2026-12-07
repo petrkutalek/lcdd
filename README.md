@@ -97,6 +97,16 @@ sudo install -D -m 0644 -t /usr/local/share/bash-completion/completions contrib/
 
 They complete the options and their fixed values (`--initial-power` modes, `--brightness` steps, the default `--listen` and `--daemon` addresses), the subcommands `bench` and `probe`, and the device: with nothing typed, the existing `/dev/serial/by-path/*`, `/dev/serial/by-id/*` and `/dev/ttyACM*` names, otherwise file names. Names with `:`, such as by-path names, complete as one word. In a release archive the files are in `man/` and `bash-completion/`.
 
+### Arch Linux
+
+[contrib/arch/PKGBUILD](contrib/arch/PKGBUILD) builds a package from the source archive of a release tag with `makepkg`. It runs the unit tests and installs the binaries to `/usr/bin`, the man pages, the bash completions, the unit file and the license. In the packaged unit the binary path is `/usr/bin/lcdd` and the group is `uucp`; the device path still has to be set (see [Install the unit](#install-the-unit)), with `systemctl edit --full lcdd.service` instead of copying the file to `/etc/systemd/system/`.
+
+```bash
+cd contrib/arch && makepkg -si
+```
+
+For another release, set `pkgver` and run `updpkgsums` (package `pacman-contrib`).
+
 ## Usage
 
 ```

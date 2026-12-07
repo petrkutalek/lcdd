@@ -1,0 +1,11 @@
+post_install() {
+  cat <<'MSG'
+==> lcdd.service names one display by its USB port. Before enabling it:
+      ls -l /dev/serial/by-path/
+      systemctl edit --full lcdd.service
+    set the device path in ExecStart= and its device unit
+    (systemd-escape -p --suffix=device PATH) in After= and WantedBy=, then:
+      systemctl enable --now lcdd.service
+    See /usr/share/doc/lcdd/README.md, section "Install the unit".
+MSG
+}
