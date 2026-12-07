@@ -19,8 +19,9 @@
   <text x="40" y="228" class="s">start</text>
 
   <rect class="off" x="130" y="170" width="230" height="60" rx="30"/>
-  <text x="245" y="196" text-anchor="middle" class="t">INIT</text>
-  <text x="245" y="214" text-anchor="middle" class="s">HELLO, orientation, SCREEN_OFF</text>
+  <text x="245" y="191" text-anchor="middle" class="t">INIT</text>
+  <text x="245" y="207" text-anchor="middle" class="s">HELLO, mirror normal,</text>
+  <text x="245" y="221" text-anchor="middle" class="s">orientation, SCREEN_OFF</text>
   <path class="ln" d="M69,200 L128,200"/>
 
   <rect class="off" x="470" y="50" width="220" height="60" rx="30"/>

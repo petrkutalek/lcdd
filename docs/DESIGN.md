@@ -15,7 +15,7 @@
 - Runtime orientation changes.
 - Image scaling.
 - Configuration files and environment variables.
-- Other commands of the display (clear, mirror, pixel lists); RESET only on request (§4.7).
+- Other commands of the display (clear, pixel lists); mirror only reset to normal at INIT (§4.4), RESET only on request (§4.7).
 
 ### Decisions
 
@@ -70,6 +70,7 @@ Coordinates are logical, i.e. relative to the current orientation. `ex` and `ey`
 | SCREEN_OFF | 108 | header, coords 0 | `00 00 00 00 00 6C` |
 | SCREEN_ON | 109 | header, coords 0 | `00 00 00 00 00 6D` |
 | SET_BRIGHTNESS | 110 | `x = 255·(100−level)/100`; 0 = brightest, 255 = darkest | 50 %: `1F C0 00 00 00 6E` |
+| SET_MIRROR | 122 | 16 B: header, mode (0 = normal), zero padding; sent at INIT with mode 0 | normal: `00 00 00 00 00 7A 00 00 00 00 00 00 00 00 00 00` |
 | RESET | 101 | header, coords 0; the device restarts and enumerates again (§4.7) | `00 00 00 00 00 65` |
 | SET_ORIENTATION | 121 | 16 B: header, `orientation+100`, width BE, height BE, zero padding | portrait: `00 00 00 00 00 79 64 01 40 01 E0 00 00 00 00 00` |
 | DISPLAY_BITMAP | 197 | header `x0,y0,x1,y1`, then `w·h·2` bytes RGB565 LE, row-major | full screen: `00 00 04 FD DF C5` + 307 200 B |
@@ -89,8 +90,8 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 4. **Python drops the alpha channel** without compositing. lcdd composites onto the current framebuffer, so transparent PNGs draw correctly.
 5. **Brightness:** Python computes `int(255 - level/100*255)` in floating point. That gives 203 for level 20, where the exact value is 204. lcdd uses exact integer arithmetic.
 6. **Orientation and throughput:** the amount of data is the same in every orientation (`w·h·2` bytes plus 6 bytes of header). Measured: 246.9 kB/s in portrait and 246.0 kB/s in landscape, no difference (§10.2).
-7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the orientation before `SCREEN_OFF` at init, and brightness only while the screen is on.
-8. **Unused commands.** The Python code also defines CLEAR (white, portrait only), TO_BLACK (untested) and SET_MIRROR. DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used. RESET is sent only on `POST /reset` (§4.7).
+7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the mirror mode and the orientation before `SCREEN_OFF` at init (whether `SET_MIRROR` alone affects the backlight was not tested; it is placed before `SCREEN_OFF` all the same), and brightness only while the screen is on.
+8. **Unused commands.** The Python code also defines CLEAR (white, portrait only) and TO_BLACK (untested). DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used. SET_MIRROR is sent only at INIT with mode 0 (§3.4 open point 2), RESET only on `POST /reset` (§4.7).
 9. **Lost bytes turn pixel data into commands** ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). Under sustained load the firmware loses bytes that USB has delivered and acknowledged; usbmon shows a correct stream from the host. The pixel counter of a bitmap then runs into the following bytes, and the firmware parses later pixel data as 6-byte commands, with the command code in byte 5 of each group. A captured case: one byte lost before a rectangle of color `0x776E` (bytes `6E 77`) gave `SET_BRIGHTNESS` with values 278 and 477, and the display became much brighter. The protocol has no acknowledgement, so the loss cannot be detected. lcdd therefore sends no pixel byte equal to a command code (`proto::COMMAND_CODES`: the codes of §3.2, those of item 8, `DISPLAY_PIXELS`, `SET_MIRROR` (122) and the unnamed codes 40 and 41 of the Python implementation). In the high byte (`rrrrrggg`) red moves one step down, or up where that is not safe; in the low byte (`gggbbbbb`) blue moves at most two steps; green never changes (`proto::wire_pixel`). About 10 % of the RGB565 colors change (6 487 of 65 536); the desired FB, the panel FB and `GET /framebuffer` keep the exact values. On the display a changed color takes the color of a neighboring step: in a ramp two or three neighboring steps merge. Which steps merge depends on the other channel bits; with green 43 and red 0, blue steps 4–6 and 11–13 merge into one band each. Of the test patterns, `03_ramps` loses red step 5 (equal to step 4), and a few grays in `03_ramps`, `05_gamma` and `06_levels` move by one step; `17_command_codes` shows the effect (HW-TESTING §8.9, §8.14). A shifted bitmap can still be drawn wrong until its area changes again; header bytes are not changed, and firmware commands not listed in the Python implementation are not covered.
 
 ### 3.4 Comparison with the vendor's description
@@ -109,7 +110,7 @@ Source: [xushouzun/TurzxOpenSource](https://github.com/xushouzun/TurzxOpenSource
 | SCREEN_ON (109) | "wake", coordinates 0 | same |
 | SET_ORIENTATION (121) | byte 6 = 100 + type, width and height big-endian in bytes 7–10; landscape 480×320 = `… 79 66 01 E0 01 40 …` | same encoding; portrait = `… 79 64 01 40 01 E0 …` |
 | Orientation types | 0, 1 portrait; 2 landscape, 3 landscape inverted | `PORTRAIT=0`, `REVERSE_PORTRAIT=1`, `LANDSCAPE=2`, `REVERSE_LANDSCAPE=3` |
-| SET_MIRROR (122) | 16 bytes, byte 6 = mode, 0 = normal | code 122 in the Python implementation; not used by lcdd (§3.3 item 8) |
+| SET_MIRROR (122) | 16 bytes, byte 6 = mode, 0 = normal | same; lcdd sends mode 0 at INIT (§3.2) |
 | DISPLAY_BITMAP (197) | header with the rectangle, then RGB565, row-major, no row padding, low byte first; also used for changed regions only | §3.2, §5 |
 | Pixel conversion | `(r >> 3) << 11 \| (g >> 2) << 5 \| (b >> 3)` | same formula |
 | No acknowledgements | Studio reads nothing from the port; write errors are the only feedback | §3.3 item 1 |
@@ -124,16 +125,16 @@ Source: [xushouzun/TurzxOpenSource](https://github.com/xushouzun/TurzxOpenSource
 | Transport | "CH340 serial port", a Windows COM port | on Linux the device binds to `cdc_acm` and appears as `/dev/ttyACM*` (§2). `0x1a86` is the vendor ID of WCH, the maker of the CH340 | none; the byte stream is the same |
 | Throughput | "at 115200 8N1 a full frame takes about 27 seconds" (307 200 B × 10 bit / 115 200 Bd = 26.7 s); Studio sends changed regions once per second | measured 246 kB/s, a full frame in 1.25 s; the baud rate setting has no effect (§10.2) | none; the vendor figure follows from the nominal baud rate, not from a measurement in the document |
 | Connection check | command 255, coordinates 0 (`00 00 00 00 00 FF`); no reply is read | HELLO (6× `0x45`, code 69), reply `01×6` | none. The vendor document does not mention HELLO |
-| Start-up | open; 100 ms; 255; 100 ms; brightness `X = 0` (brightest); `SCREEN_ON`; 100 ms; mirror 0; orientation; 500 ms; brightness; full frame drawn while the screen is on | HELLO; orientation; `SCREEN_OFF`; full frame while off; `SCREEN_ON`; brightness; no pauses (§4.4) | none observed. The vendor sends brightness before `SCREEN_ON`, which by §3.3 item 7 lights the backlight; Studio wants it lit anyway |
-| Mirror mode | set to 0 at every start | never sent; the mode after power-up is assumed normal | see the open points |
+| Start-up | open; 100 ms; 255; 100 ms; brightness `X = 0` (brightest); `SCREEN_ON`; 100 ms; mirror 0; orientation; 500 ms; brightness; full frame drawn while the screen is on | HELLO; mirror 0; orientation; `SCREEN_OFF`; full frame while off; `SCREEN_ON`; brightness; no pauses (§4.4) | none observed. The vendor sends brightness before `SCREEN_ON`, which by §3.3 item 7 lights the backlight; Studio wants it lit anyway |
+| Mirror mode | set to 0 at every start | set to 0 at INIT, after HELLO and before the orientation | none |
 | Native canvas | "the device canvas is 480 × 320"; landscape type 2 is Studio's default | panel 320×480; lcdd always sends portrait (type 0) | none; `SET_ORIENTATION` sets the logical size in every case |
 
 **Not in the vendor document.** `SCREEN_OFF` (108), RESET (101), HELLO (69), CLEAR (102), TO_BLACK (103), DISPLAY_PIXELS (195) and the codes 40 and 41 are not mentioned; Studio has no screen-off function. The document therefore has nothing on the backlight behavior of §3.3 item 7 (§10.5), on the per-packet processing of §3.3 item 3, on lost bytes (§3.3 item 9, [issue #9](https://github.com/petrkutalek/lcdd/issues/9)), or on the reset risk of §4.7.
 
-**Open points** (for a later hardware test; nothing is changed in the code):
+**Open points** (for a later hardware test; point 2 is handled in the code):
 
 1. **Code 255 is not in `proto::COMMAND_CODES`.** The vendor lists 255 as a command. Pixel bytes `0xFF` are therefore sent unchanged, and after a byte loss (§3.3 item 9) a `0xFF` in byte 5 of a 6-byte group would be read as that command. What the firmware does with it is not documented. Adding 255 to the list would change every pixel byte `0xFF`, which includes both bytes of white (`0xFFFF`).
-2. **Mirror mode is not set.** If a previous program (Studio, turing-smart-screen-python) left the module mirrored, and the mode survives until lcdd starts, lcdd would draw mirrored. Whether the mode survives a reset or a USB power cycle is not documented. Sending `SET_MIRROR` 0 at INIT would cover it; where it goes relative to `SCREEN_OFF` matters for the backlight (§3.3 item 7) and would have to be checked like §10.5.
+2. **Mirror mode is not set.** If a previous program (Studio, turing-smart-screen-python) left the module mirrored, and the mode survives until lcdd starts, lcdd would draw mirrored. Whether the mode survives a reset or a USB power cycle is not documented. lcdd now sends `SET_MIRROR` 0 at INIT, between HELLO and `SET_ORIENTATION`, before `SCREEN_OFF` (§4.4), as Studio sends it before the orientation. That it leaves the backlight dark after INIT is still to be checked on the hardware (HW-TESTING §8.1).
 3. **Reply to 255.** The vendor never reads from the port, so whether the device answers 255 is not known. HELLO (§3.2) stays the connection check of lcdd.
 
 ## 4. Architecture
@@ -162,14 +163,14 @@ The REST handlers do not touch the framebuffers directly. They call a small serv
 
 - **Coalescing.** When clients write faster than the port can transfer, intermediate states are skipped and only the latest content is sent.
 - **Diff after quantization.** Changes that disappear in RGB565, such as JPEG noise in the low bits, are not sent.
-- **Recovery.** Two things count as a disconnect: a write error, and a hang-up on the descriptor. The hang-up is checked with `poll()` every second while idle, without sending anything to the device. A disconnect marks the panel FB as invalid. The worker then tries to reopen the same device path once per second. After it succeeds it sends HELLO, the orientation and `SCREEN_OFF`, then runs a normal flush: a full redraw from the desired FB, and `SCREEN_ON` followed by the brightness if the power state is on. Clients can keep posting images while the device is disconnected; with `wait=1` they get `503` after the timeout.
+- **Recovery.** Two things count as a disconnect: a write error, and a hang-up on the descriptor. The hang-up is checked with `poll()` every second while idle, without sending anything to the device. A disconnect marks the panel FB as invalid. The worker then tries to reopen the same device path once per second. After it succeeds it sends HELLO, the mirror mode, the orientation and `SCREEN_OFF`, then runs a normal flush: a full redraw from the desired FB, and `SCREEN_ON` followed by the brightness if the power state is on. Clients can keep posting images while the device is disconnected; with `wait=1` they get `503` after the timeout.
 - **Start.** The desired FB is filled with `--background`. The panel FB starts invalid, so the first flush sends a full frame. Power handling is in §4.4.
 
 ### 4.4 Power states
 
 ![power states](power-states.svg)
 
-When USB is connected, the display powers up showing a white screen. At INIT the daemon sends HELLO, `SET_ORIENTATION` and `SCREEN_OFF` (in this order, §3.3 item 7), and then goes to the state chosen by `--initial-power`:
+When USB is connected, the display powers up showing a white screen. At INIT the daemon sends HELLO, `SET_MIRROR` (normal), `SET_ORIENTATION` and `SCREEN_OFF` (in this order, §3.3 item 7), and then goes to the state chosen by `--initial-power`:
 
 | Mode | Behavior |
 |---|---|

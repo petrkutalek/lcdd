@@ -44,6 +44,8 @@ HEADER_READ_TIMEOUT = 10
 MAX_CONNECTIONS = 32
 
 # command codes that no pixel byte may carry (proto::COMMAND_CODES, issue #9)
+# commands the daemon sends when it (re)connects, in this order
+INIT = ["HELLO", ("MIRROR", 0), ("ORIENTATION", 0, 320, 480), "OFF"]
 COMMAND_CODES = {40, 41, 69, 101, 102, 103, 108, 109, 110, 121, 122, 195, 197}
 
 
@@ -150,6 +152,12 @@ class FakeDisplay:
                 self.event("ON")
             elif cmd == 110:
                 self.event(("BRIGHTNESS", x))
+            elif cmd == 122:
+                if len(buf) < 16:
+                    return
+                self.event(("MIRROR", buf[6]))
+                del buf[:16]
+                continue
             elif cmd == 121:
                 if len(buf) < 16:
                     return
@@ -396,7 +404,7 @@ def splash_test(binary, link):
             wait_until(connected, "splash daemon connected")
             wait_until(lambda: "ON" in fake.events, "screen on with splash")
             ev = fake.take_events()
-            check("splash: init, full frame, ON, brightness", ev[:3] == ["HELLO", ("ORIENTATION", 0, 320, 480), "OFF"]
+            check("splash: init, full frame, ON, brightness", ev[:4] == INIT
                   and ("BITMAP", 0, 0, 320, 480) in ev and ev[-2] == "ON" and ev[-1][0] == "BRIGHTNESS", ev)
             fb = daemon_fb()
             check("splash: framebuffers equal", fake.fb == on_panel(fb))
@@ -504,7 +512,7 @@ def reset_test(binary, link):
             check("reset: 200 after the redraw", s == 200 and r["flushed"]
                   and r["flush"]["bytes"] == 6 + W * H * 2, (s, r))
             check("reset: RESET, then INIT and the full frame; screen stays off",
-                  ev == ["RESET", "HELLO", ("ORIENTATION", 0, 320, 480), "OFF", ("BITMAP", 0, 0, 320, 480)], ev)
+                  ev == ["RESET", *INIT, ("BITMAP", 0, 0, 320, 480)], ev)
             check("reset: framebuffers equal", fake.fb == on_panel(daemon_fb()))
             st = request("GET", "/status")[1]
             check("reset: stats", st["stats"]["resets"] == 1 and st["stats"]["connects"] == 2
@@ -526,7 +534,7 @@ def reset_test(binary, link):
             took = time.monotonic() - t0
             ev = fake.take_events()
             check("reset without re-enumeration: reopened after ~5 s", s == 200 and 5 <= took < 9
-                  and ev[:3] == ["RESET", "HELLO", ("ORIENTATION", 0, 320, 480)], (s, round(took, 1), ev[:3]))
+                  and ev[:5] == ["RESET", *INIT], (s, round(took, 1), ev[:5]))
             fake.reenumerate = True
 
             # while disconnected nothing is sent; the reconnect initializes the device anyway
@@ -615,7 +623,7 @@ def run_tests(fake, mcp_binary):
 
     # start: HELLO, orientation, screen off, full background frame; no brightness, screen stays off
     ev = fake.take_events()
-    check("init sequence", ev[:3] == ["HELLO", ("ORIENTATION", 0, 320, 480), "OFF"], ev[:3])
+    check("init sequence", ev[:4] == INIT, ev[:4])
     check("no brightness while off", not any(isinstance(e, tuple) and e[0] == "BRIGHTNESS" for e in ev), ev)
     check("full background frame drawn", ("BITMAP", 0, 0, 320, 480) in ev, ev)
     check("screen stays off until first image", "ON" not in ev, ev)
@@ -738,7 +746,7 @@ def run_tests(fake, mcp_binary):
     wait_until(connected, "reconnect")
     wait_until(lambda: "ON" in fake.events, "screen on after reconnect")
     ev = fake.take_events()
-    check("reconnect: init, full redraw, ON, brightness", ev[:3] == ["HELLO", ("ORIENTATION", 0, 320, 480), "OFF"]
+    check("reconnect: init, full redraw, ON, brightness", ev[:4] == INIT
           and ("BITMAP", 0, 0, 320, 480) in ev and ev[-2] == "ON" and ev[-1][0] == "BRIGHTNESS", ev)
     after = daemon_fb()
     check("framebuffers equal after reconnect", fake.fb == on_panel(after))
