@@ -2,26 +2,15 @@ post_install() {
   cat <<'MSG'
 ==> lcdd.service names one display by its USB port. Before enabling it:
       ls -l /dev/serial/by-path/
-      sudoedit /etc/systemd/system/lcdd.service
+      systemctl edit --full lcdd.service
     set the device path in ExecStart= and its device unit
     (systemd-escape -p --suffix=device PATH) in After= and WantedBy=.
     Network access (the HTTP API has no authentication): the unit allows
     clients from localhost and IPAddressAllow=192.168.0.0/16. Narrow that
     subnet to your network, or for local use only remove that line and set
     --listen 127.0.0.1:8523 in ExecStart=; keep IPAddressDeny=any. Then:
-      systemctl daemon-reload
       systemctl enable --now lcdd.service
     See /usr/share/doc/lcdd/README.md, sections "Network access" and
     "Install the unit".
-MSG
-}
-
-post_upgrade() {
-  # pacman writes the .pacnew only when the unit is modified and the new one differs
-  [ -e /etc/systemd/system/lcdd.service.pacnew ] || return 0
-  cat <<'MSG'
-==> /etc/systemd/system/lcdd.service was kept; the unit of the new version is
-    /etc/systemd/system/lcdd.service.pacnew. Merge the changes (pacdiff from
-    pacman-contrib), remove the .pacnew file and run: systemctl daemon-reload
 MSG
 }
