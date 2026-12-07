@@ -28,6 +28,7 @@ mod cmd {
     pub const SCREEN_ON: u8 = 109;
     pub const SET_BRIGHTNESS: u8 = 110;
     pub const SET_ORIENTATION: u8 = 121;
+    pub const SET_MIRROR: u8 = 122;
     pub const DISPLAY_BITMAP: u8 = 197;
 }
 
@@ -238,6 +239,15 @@ pub const fn wire_pixel(p: u16) -> [u8; 2] {
     [SAFE_LOW[lo as usize], SAFE_HIGH[hi as usize]]
 }
 
+/// SET_MIRROR with mode 0 (normal, not mirrored). A 16-byte command like SET_ORIENTATION:
+/// header, mode, zero padding. The vendor's Studio sends it at every start before the
+/// orientation, so a mode left by another host program does not persist into lcdd.
+pub fn set_mirror_normal() -> [u8; 16] {
+    let mut buf = [0u8; 16];
+    buf[..6].copy_from_slice(&header(cmd::SET_MIRROR, 0, 0, 0, 0));
+    buf
+}
+
 /// RGB888 -> RGB565 by truncation (same as the Python implementation).
 pub const fn rgb565(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3)
@@ -299,6 +309,12 @@ mod tests {
             set_orientation(Orientation::Landscape),
             [0, 0, 0, 0, 0, 0x79, 0x66, 0x01, 0xE0, 0x01, 0x40, 0, 0, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn mirror_normal() {
+        // example "Mirror normal" of the vendor's serial-protocol.md
+        assert_eq!(set_mirror_normal(), [0, 0, 0, 0, 0, 0x7A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]

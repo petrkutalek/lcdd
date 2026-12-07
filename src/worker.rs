@@ -493,7 +493,7 @@ impl Worker {
     }
 }
 
-/// HELLO, orientation, screen off (hides the white power-up screen).
+/// HELLO, mirror off, orientation, screen off (hides the white power-up screen).
 /// SCREEN_OFF comes last: other commands sent after it switch the backlight on again.
 fn init(port: &mut Port) -> std::io::Result<Option<&'static str>> {
     port.write_all(&proto::hello())?;
@@ -502,6 +502,7 @@ fn init(port: &mut Port) -> std::io::Result<Option<&'static str>> {
     port.flush_input()?;
     let sub_revision = proto::sub_revision(&reply[..n]);
 
+    port.write_all(&proto::set_mirror_normal())?;
     port.write_all(&proto::set_orientation(ORIENTATION))?;
     port.write_all(&proto::screen_off())?;
     port.drain()?;
