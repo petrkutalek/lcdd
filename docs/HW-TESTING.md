@@ -503,7 +503,25 @@ curl -s --data-binary @assets/testpat_rgb565/17_command_codes_320x480.png -H 'Co
 
 Expected: at every tick the band looks the same as the neighbor named in the table, so 4–6 and 11–13 of the second ramp form wide bands. With a build without the replacement (before [#10](https://github.com/petrkutalek/lcdd/pull/10)) every ramp has 32 distinct bands. `GET /framebuffer` returns the exact colors of the file in both cases. `uv run tools/codeshift.py --preview preview.png` writes a 2× preview: the file on the left, the colors the panel gets on the right.
 
-### 8.15 Reset (DESIGN §4.7)
+### 8.15 Probe code 255 (DESIGN §3.4)
+
+The manufacturer's document names code 255 a connection probe. `0xFF` is common in pixel data, so it matters whether the firmware does anything with it. Stop the daemon, put some content on the display first (e.g. §8.2) so a change is visible, and send the probe:
+
+```bash
+sudo systemctl stop lcdd
+```
+
+```bash
+uv run python -I tools/probe255.py /dev/ttyACM0
+```
+
+The script sends HELLO, the probe twice with coordinates 0, once with non-zero coordinates (`3F C0 12 34 56 FF`, as it would arrive from misaligned pixel data), and HELLO again. It prints each reply and waits for Enter, so the display can be watched after each step.
+
+Expected (measured 2026-12-07): both HELLO lines `reply 6 B [01 01 01 01 01 01]`, every probe line `reply 0 B []`, and no change on the display: no change of brightness or content, the screen stays on. A HELLO without its reply after the probes would mean the probe disturbed the command parser.
+
+Start the daemon again afterwards; it initializes the display and redraws it.
+
+### 8.16 Reset (DESIGN §4.7)
 
 Run this last: a reset may leave the module ignoring drawing until it is replugged. Draw something first, so the redraw is visible:
 
@@ -527,7 +545,7 @@ If the log says `device still present after 5 s`, the module did not restart on 
 
 After a system resume (optional): suspend the computer with the display attached and the daemon running, resume, and note what the display shows. Then send the reset above and note whether that restores it. With the sleep hook from the README, check that the display is redrawn after resume without further action.
 
-### 8.16 What to report
+### 8.17 What to report
 
 - The daemon log.
 - The JSON responses with `bytes` and `ms` from §8.2 and §8.3.
@@ -537,5 +555,6 @@ After a system resume (optional): suspend the computer with the display attached
 - For image retention (§8.12): brightness, time with the checkerboard, visibility of the ghost in the gray fill, the control with the inverted checkerboard, and the time until the ghost was gone.
 - For USB packets (§8.13): the list of URB lengths.
 - For sustained load (§8.14): every change of power or brightness, and every area drawn wrong, with the time; for `17_command_codes`, the ticked bands that differ from the neighbor in the table.
-- For the reset (§8.15): the log lines, the time, whether the tty name changed, whether drawing works afterwards, and what the display showed after resume with and without the reset.
+- For the probe code 255 (§8.15): the printed lines and any change on the display.
+- For the reset (§8.16): the log lines, the time, whether the tty name changed, whether drawing works afterwards, and what the display showed after resume with and without the reset.
 - Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).

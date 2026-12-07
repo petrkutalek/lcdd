@@ -368,7 +368,7 @@ The HTTP API has **no authentication and no TLS**. With this unit, every host in
 
 ### After a system resume
 
-If the display shows wrong content after suspend or hibernation while the daemon keeps running (the device stayed on USB), a sleep hook can restart it with `POST /reset`; the daemon then reconnects and redraws everything. Not tested on hardware yet (HW-TESTING §8.15). Install as `/usr/lib/systemd/system-sleep/lcdd` and make it executable:
+If the display shows wrong content after suspend or hibernation while the daemon keeps running (the device stayed on USB), a sleep hook can restart it with `POST /reset`; the daemon then reconnects and redraws everything. Not tested on hardware yet (HW-TESTING §8.16). Install as `/usr/lib/systemd/system-sleep/lcdd` and make it executable:
 
 ```sh
 #!/bin/sh
