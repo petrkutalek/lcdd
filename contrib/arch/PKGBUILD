@@ -21,7 +21,7 @@ sha256sums=('SKIP')
 # OpenPGP keys allowed to sign release tags: full primary key fingerprints, each
 # with its public key in keys/pgp/<fingerprint>.asc. prepare() verifies the tag
 # against a keyring holding only these keys; the user's keyring is not used.
-validpgpkeys=()
+validpgpkeys=('77212E160C101585349CC16C410B2F21B185D25C') # Petr Kutalek <petr@kutalek.cz>
 
 # highest release tag by version, e.g. v2.1.0
 _tag() {
