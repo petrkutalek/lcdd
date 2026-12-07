@@ -244,7 +244,7 @@ Check in a dark room; the backlight glow of a black screen is hard to see in day
    ```bash
    curl -s -H 'Content-Type: application/json' -d '{"level": 80}' http://127.0.0.1:8523/brightness
    ```
-   Expected: still completely dark.
+   Expected: still completely dark. The daemon only stores the level and sends nothing to the device: a `SET_BRIGHTNESS` would switch the screen on (DESIGN §3.3 item 7). The stored level is sent when the screen is switched on in step 5, and that command is what switches it on.
 5. Switch on, then off again:
    ```bash
    curl -s -H 'Content-Type: application/json' -d '{"on": true}' http://127.0.0.1:8523/power
