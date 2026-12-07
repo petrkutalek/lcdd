@@ -75,8 +75,15 @@ def safe_low(b):
     raise ValueError(b)
 
 
+# TEMPORARY (hardware test of SEND_GAP against issue #9): the daemon sends exact pixel
+# bytes, command codes not replaced; set to False with the revert of that change
+NO_SHIFT = True
+
+
 def on_panel(fb):
     """The pixels the panel receives for the desired framebuffer fb (proto::wire_pixel)."""
+    if NO_SHIFT:
+        return list(fb)
     return [(safe_high(v >> 8) << 8) | safe_low(v & 0xFF) for v in fb]
 
 
@@ -325,7 +332,7 @@ def main():
                 print("--- daemon log ---")
                 print("".join(log), end="")
         check("fake display saw no unknown commands", not fake.errors, fake.errors)
-        check("no pixel byte equal to a command code", fake.code_bytes == 0, fake.code_bytes)
+        check("no pixel byte equal to a command code", NO_SHIFT or fake.code_bytes == 0, fake.code_bytes)
         splash_test(binary, os.path.join(tmp, "lcd2"))
         reset_test(binary, os.path.join(tmp, "lcd3"))
         stop_during_flush_test(binary, os.path.join(tmp, "lcd6"))
@@ -420,8 +427,8 @@ def splash_test(binary, link):
                   and ev[-2] == ("BITMAP", 0, 0, 320, 480) and ev[-1][0] == "BRIGHTNESS" and "ON" not in ev, ev)
             fb = daemon_fb()
             check("splash: framebuffers equal", fake.fb == on_panel(fb))
-            check("splash: some pixels needed a change", on_panel(fb) != fb)
-            check("splash: no pixel byte equal to a command code", fake.code_bytes == 0, fake.code_bytes)
+            check("splash: some pixels needed a change", NO_SHIFT or on_panel(fb) != fb)
+            check("splash: no pixel byte equal to a command code", NO_SHIFT or fake.code_bytes == 0, fake.code_bytes)
             check("splash: not a plain background", len(set(fb)) > 8, len(set(fb)))
             check("splash: status power on", request("GET", "/status")[1]["power"] == "on")
         finally:
@@ -690,7 +697,8 @@ def run_tests(fake, mcp_binary):
                    {"Content-Type": "application/json"})
     i = 200 * W
     check("command-code color: stored exactly", s == 200 and daemon_fb()[i] == 0x776E, (s, r))
-    check("command-code color: sent with blue one step up", fake.fb[i] == 0x776F, hex(fake.fb[i]))
+    check("command-code color: sent with blue one step up", fake.fb[i] == (0x776E if NO_SHIFT else 0x776F),
+          hex(fake.fb[i]))
 
     # wait=0
     s, r = request("POST", "/image?x=0&y=0&w=1&h=1&wait=0", png(Image.new("RGB", (1, 1), (1, 2, 3))),

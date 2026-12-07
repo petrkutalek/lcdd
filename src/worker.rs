@@ -414,8 +414,9 @@ impl Worker {
         for (r, px) in pieces {
             payload.clear();
             for p in px {
-                // no pixel byte may look like a command code (proto::wire_pixel, issue #9)
-                payload.extend_from_slice(&proto::wire_pixel(*p));
+                // TEMPORARY (hardware test of SEND_GAP against issue #9): exact pixel bytes,
+                // command codes not replaced; restore proto::wire_pixel(*p) before merging
+                payload.extend_from_slice(&p.to_le_bytes());
             }
             // header in its own write(), payload in chunks, as the Python implementation does;
             // a pause after each, as TURZX Studio does
