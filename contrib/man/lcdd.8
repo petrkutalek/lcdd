@@ -94,7 +94,7 @@ Default:
 .BI \-\-initial\-power " mode"
 Display power after start.
 Default:
-.BR first\-image .
+.BR splash .
 .RS
 .TP 13
 .B off
@@ -249,11 +249,11 @@ of the source distribution.
 The service is started when the display device appears and runs in a sandbox
 under a dynamic user.
 .SH EXAMPLES
-Start the daemon on the default address with the splash screen:
+Start the daemon on the default address; the screen stays off until the first drawing request:
 .PP
 .RS
 .EX
-lcdd \-\-initial\-power splash /dev/ttyACM0
+lcdd \-\-initial\-power first\-image /dev/ttyACM0
 .EE
 .RE
 .PP

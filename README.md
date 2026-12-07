@@ -115,7 +115,7 @@ lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 | `--listen ADDR:PORT` | `127.0.0.1:8523` | HTTP listen address |
 | `--brightness 0..100` | `50` | brightness after start |
 | `--background RRGGBB` | `000000` | initial framebuffer color |
-| `--initial-power MODE` | `first-image` | power after start: `off`, `on`, `first-image` (off until the first `/image` or `/fill` is drawn) or `splash` (on with the built-in splash screen) |
+| `--initial-power MODE` | `splash` | power after start: `off`, `on`, `first-image` (off until the first `/image` or `/fill` is drawn) or `splash` (on with the built-in splash screen) |
 | `--on-exit MODE` | `off` | power when the daemon stops on `SIGTERM` or `SIGINT`: `off` (finish the transfer in progress, switch the screen and backlight off) or `keep` (leave the last content on) |
 
 The same reference, with exit codes, is in the man pages `lcdd(8)` and `lcdd-mcp(1)` ([contrib/man/](contrib/man/), see [Install](#install)).
@@ -160,9 +160,9 @@ The answers determined how the daemon turns the display on without showing the w
 
 ### Power after start
 
-After USB is plugged in, the display shows a white screen. With the default `--initial-power first-image`, the daemon switches the screen off while initializing the device, right after opening the port. It switches it on only once the first drawing request (`/image` or `/fill`) has been drawn, so the first visible content is the background with that drawing.
+After USB is plugged in, the display shows a white screen. With `--initial-power first-image`, the daemon switches the screen off while initializing the device, right after opening the port. It switches it on only once the first drawing request (`/image` or `/fill`) has been drawn, so the first visible content is the background with that drawing.
 
-With `--initial-power splash` the daemon draws the built-in splash screen while the screen is off and then switches it on. The first drawing from a client (`/image` or `/fill`) is drawn over it; only that rectangle changes. The splash is compiled into the binary from `assets/splash.png` (source `assets/splash.svg`, see [docs/DESIGN.md §4.5](docs/DESIGN.md#45-splash-screen)).
+With the default `--initial-power splash` the daemon draws the built-in splash screen while the screen is off and then switches it on. The first drawing from a client (`/image` or `/fill`) is drawn over it; only that rectangle changes. The splash is compiled into the binary from `assets/splash.png` (source `assets/splash.svg`, see [docs/DESIGN.md §4.5](docs/DESIGN.md#45-splash-screen)).
 
 ## HTTP API
 
@@ -347,7 +347,6 @@ WantedBy=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
 |---|---|---|
 | `--listen` | `127.0.0.1:8523` | `0.0.0.0:8523` (all IPv4 interfaces) |
 | `--brightness` | `50` | `30` |
-| `--initial-power` | `first-image` | `splash` |
 
 ### Network access
 

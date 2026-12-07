@@ -14,7 +14,7 @@ options:
   --listen ADDR:PORT     HTTP listen address              (default 127.0.0.1:8523)
   --brightness 0..100    brightness after start           (default 50)
   --background RRGGBB    initial framebuffer color        (default 000000)
-  --initial-power MODE   display power after start        (default first-image)
+  --initial-power MODE   display power after start        (default splash)
                            off          off until POST /power {\"on\": true}
                            on           on at once, showing the background
                            first-image  off until the first /image or /fill is drawn
@@ -151,7 +151,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             listen: listen.unwrap_or(SocketAddr::from(([127, 0, 0, 1], 8523))),
             brightness,
             background: background.unwrap_or((0, 0, 0)),
-            initial_power: initial_power.unwrap_or(InitialPower::FirstImage),
+            initial_power: initial_power.unwrap_or(InitialPower::Splash),
             on_exit: on_exit.unwrap_or(OnExit::Off),
         }),
     })
@@ -200,7 +200,7 @@ mod tests {
                 listen: "127.0.0.1:8523".parse().unwrap(),
                 brightness: 50,
                 background: (0, 0, 0),
-                initial_power: InitialPower::FirstImage,
+                initial_power: InitialPower::Splash,
                 on_exit: OnExit::Off,
             })
         );

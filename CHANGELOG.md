@@ -4,6 +4,7 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 
 ## Unreleased
 
+- The default of `--initial-power` is `splash` (was `first-image`): after start the daemon shows the built-in splash screen. `--initial-power first-image` keeps the previous behavior.
 - At connect, reconnect and after `POST /reset` the daemon sends `SET_MIRROR` with mode 0 (normal) between HELLO and the orientation, as the vendor's Studio does at every start, so a mirror mode left on the module by another program does not show lcdd's content mirrored (DESIGN §3.4 open point 2). The end-to-end simulator decodes `SET_MIRROR`.
 - Documentation: `docs/DESIGN.md` §3.4 compares the protocol with the vendor's description (TurzxOpenSource `docs/serial-protocol.md`) and its Windows implementation, and lists the open points: command code 255 is not avoided in pixel data, mirror mode is never set. No change in behavior.
 
