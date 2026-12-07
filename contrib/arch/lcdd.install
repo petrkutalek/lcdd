@@ -11,7 +11,7 @@ post_install() {
       After=DEVICE
       [Service]
       ExecStart=
-      ExecStart=/usr/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash PATH
+      ExecStart=/usr/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 PATH
       IPAddressAllow=192.168.1.0/24
       [Install]
       WantedBy=

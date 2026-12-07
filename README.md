@@ -115,7 +115,7 @@ After=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
 
 [Service]
 ExecStart=
-ExecStart=/usr/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
+ExecStart=/usr/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
 IPAddressAllow=192.168.1.0/24
 
 [Install]
@@ -300,7 +300,7 @@ Details, error handling and a message trace for an in-house client: [docs/DESIGN
 
 ## systemd
 
-The unit file is [contrib/lcdd.service](contrib/lcdd.service); its comments name each setting that depends on the system. It runs `lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash` on the display's `/dev/serial/by-path/` name in a hardened sandbox, and is started when that device appears. Installation steps are in [Install the unit](#install-the-unit) below; the subsections explain the settings.
+The unit file is [contrib/lcdd.service](contrib/lcdd.service); its comments name each setting that depends on the system. It runs `lcdd --listen 0.0.0.0:8523 --brightness 30` on the display's `/dev/serial/by-path/` name in a hardened sandbox, and is started when that device appears. Installation steps are in [Install the unit](#install-the-unit) below; the subsections explain the settings.
 
 ### What differs from the daemon defaults
 
