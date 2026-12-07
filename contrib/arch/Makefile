@@ -18,6 +18,7 @@ all: package
 stage:
 	mkdir -p build
 	cp PKGBUILD lcdd.install build/
+	if [ -d keys ]; then cp -R keys build/; fi
 
 package: stage
 	cd build && $(MAKEPKG) -f

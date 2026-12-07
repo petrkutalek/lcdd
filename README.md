@@ -70,8 +70,10 @@ Every version tag (`v2.1.0`, …) builds a GitHub release with static binaries (
 To publish a release, set the version in `Cargo.toml` and in the `.TH` lines of both man pages (`cargo test` checks that they match), add its section to `CHANGELOG.md`, then:
 
 ```bash
-git tag v2.1.0 && git push origin v2.1.0
+git tag -s -m v2.1.0 v2.1.0 && git push origin v2.1.0
 ```
+
+The tag is signed with OpenPGP (`-s`); the Arch package builds only signed tags (see [Signed release tags](#signed-release-tags)).
 
 ### Install
 
@@ -130,6 +132,54 @@ sudo systemctl enable --now lcdd.service
 ```
 
 [contrib/arch/Makefile](contrib/arch/Makefile) wraps the commands: `make` builds the package, `make install` builds and installs it, `make srcinfo` writes `.SRCINFO` for the AUR, `make lint` runs `namcap`, `make clean` removes `build/` and `.SRCINFO`. makepkg runs in `build/` on a copy of the PKGBUILD, because it writes the `pkgver` of the release back into the file; the clone in `build/lcdd` is fetched again by the next build. After a new release, `make install` upgrades the package.
+
+#### Signed release tags
+
+The PKGBUILD builds the highest tag `vX.Y.Z` only if it is an annotated tag of that name with a good OpenPGP signature by a key in `validpgpkeys`; otherwise `prepare()` stops with an error. It verifies against a keyring in `build/src/gnupg` that holds only the public keys in `contrib/arch/keys/pgp/<fingerprint>.asc`, so keys in your own keyring do not count. Tags up to `v2.1.0` are not signed.
+
+Once, on the machine that creates the tags:
+
+1. Create a signing key, unless you have one, and note its fingerprint (40 hex digits):
+
+   ```bash
+   gpg --quick-gen-key 'Your Name <you@example.com>' ed25519 sign 2y
+   ```
+
+   ```bash
+   gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }'
+   ```
+
+2. Let git sign tags with it:
+
+   ```bash
+   git config user.signingkey FINGERPRINT
+   ```
+
+   ```bash
+   git config tag.gpgSign true
+   ```
+
+3. Put the public key and the fingerprint into the package, and commit both:
+
+   ```bash
+   mkdir -p contrib/arch/keys/pgp && gpg --armor --export FINGERPRINT > contrib/arch/keys/pgp/FINGERPRINT.asc
+   ```
+
+   In `contrib/arch/PKGBUILD`: `validpgpkeys=('FINGERPRINT')`.
+
+4. Optionally add the public key to GitHub (Settings, SSH and GPG keys), which then marks the tags as verified.
+
+For each release, sign and check the tag before pushing it:
+
+```bash
+git tag -s -m v2.2.0 v2.2.0
+```
+
+```bash
+git verify-tag v2.2.0 && git push origin v2.2.0
+```
+
+When the key expires, extend it (`gpg --quick-set-expire FINGERPRINT 2y`) and export it to `keys/pgp/` again; a new key needs its own file and fingerprint in `validpgpkeys`.
 
 ## Usage
 

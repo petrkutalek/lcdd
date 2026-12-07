@@ -1,4 +1,5 @@
-# Builds lcdd from the latest release tag (vX.Y.Z) of the GitHub repository.
+# Builds lcdd from the latest release tag (vX.Y.Z) of the GitHub repository; the tag
+# must be signed by a key in validpgpkeys.
 # usage: make (in this directory), or makepkg -si
 # pkgver() sets pkgver to that release; makepkg writes it back into this file.
 
@@ -17,10 +18,49 @@ options=('!debug')
 install=lcdd.install
 source=("git+$url.git")
 sha256sums=('SKIP')
+# OpenPGP keys allowed to sign release tags: full primary key fingerprints, each
+# with its public key in keys/pgp/<fingerprint>.asc. prepare() verifies the tag
+# against a keyring holding only these keys; the user's keyring is not used.
+validpgpkeys=()
 
 # highest release tag by version, e.g. v2.1.0
 _tag() {
   git -C "$srcdir/$pkgname" tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | head -n 1
+}
+
+# fails unless tag $1 is an annotated tag of that name with a good signature by a
+# key in validpgpkeys
+_verify_tag() {
+  local tag=$1 home="$srcdir/gnupg" key status signer
+  if (( ${#validpgpkeys[@]} == 0 )); then
+    error "validpgpkeys is empty: no key to verify tag $tag"
+    return 1
+  fi
+  # the tag object must carry the name it is fetched under, so that an older
+  # signed tag cannot be served under a newer name
+  if [[ $(git for-each-ref --format='%(objecttype) %(tag)' "refs/tags/$tag") != "tag $tag" ]]; then
+    error "$tag is not an annotated tag named $tag"
+    return 1
+  fi
+  mkdir -p -m 0700 "$home"
+  for key in "${validpgpkeys[@]}"; do
+    gpg --homedir "$home" --batch --quiet --import "$startdir/keys/pgp/$key.asc"
+  done
+  if ! status=$(GNUPGHOME="$home" git verify-tag --raw "$tag" 2>&1); then
+    error "tag $tag has no good signature by a key in validpgpkeys"
+    printf '%s\n' "$status" >&2
+    return 1
+  fi
+  # last field of VALIDSIG: fingerprint of the primary key, also for a subkey signature
+  signer=$(printf '%s\n' "$status" | awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" { print $NF }')
+  for key in "${validpgpkeys[@]}"; do
+    if [[ $signer == "$key" ]]; then
+      msg2 "tag $tag signed by $signer"
+      return 0
+    fi
+  done
+  error "tag $tag is signed by ${signer:-an unknown key}, not by a key in validpgpkeys"
+  return 1
 }
 
 pkgver() {
@@ -32,7 +72,10 @@ pkgver() {
 
 prepare() {
   cd "$pkgname"
-  git checkout -q --detach "refs/tags/$(_tag)"
+  local tag
+  tag=$(_tag)
+  _verify_tag "$tag"
+  git checkout -q --detach "refs/tags/$tag"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc --print host-tuple)"
   # The unit in contrib/ is written for /usr/local and the Debian group dialout; the
