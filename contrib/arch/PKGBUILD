@@ -1,6 +1,6 @@
-# Builds lcdd from the source archive of a release tag.
-# usage: makepkg -si (in this directory)
-# To package another release, set pkgver and update the checksum: updpkgsums
+# Builds lcdd from the latest release tag (vX.Y.Z) of the GitHub repository.
+# usage: make (in this directory), or makepkg -si
+# pkgver() sets pkgver to that release; makepkg writes it back into this file.
 
 pkgname=lcdd
 pkgver=2.1.0
@@ -10,58 +10,68 @@ arch=('x86_64')
 url='https://github.com/petrkutalek/lcdd'
 license=('MIT')
 depends=('gcc-libs' 'glibc')
-# git reads the commit hash shown by --version from the archive
 makedepends=('cargo' 'git')
 optdepends=('bash-completion: completion of options and device paths')
 # Cargo.toml strips the release binaries, so a debug package would be empty
 options=('!debug')
 install=lcdd.install
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('10df1ffbe605a200367dcf534fe10967b6b24ee6b9c88c9623e0ddc7b41f2e7c')
+source=("git+$url.git")
+sha256sums=('SKIP')
+
+# highest release tag by version, e.g. v2.1.0
+_tag() {
+  git -C "$srcdir/$pkgname" tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | head -n 1
+}
+
+pkgver() {
+  local tag
+  tag=$(_tag)
+  test -n "$tag"
+  printf '%s\n' "${tag#v}"
+}
 
 prepare() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgname"
+  git checkout -q --detach "refs/tags/$(_tag)"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc --print host-tuple)"
-  # the unit in contrib/ is written for /usr/local and the Debian group dialout; the
-  # packaged unit allows loopback only, the local subnet is added in a drop-in
-  sed -i -e 's|/usr/local/bin/lcdd|/usr/bin/lcdd|' \
+  # The unit in contrib/ is written for /usr/local and the Debian group dialout; the
+  # packaged unit allows loopback only, the local subnet is added in a drop-in. The
+  # copy is edited outside the checkout, which stays clean for the hash in --version.
+  sed -e 's|/usr/local/bin/lcdd|/usr/bin/lcdd|' \
     -e 's|^SupplementaryGroups=dialout$|SupplementaryGroups=uucp|' \
     -e 's|^# network: TCP on loopback and the local subnet;.*$|# network: TCP on loopback; add the local subnet with IPAddressAllow= in a drop-in|' \
     -e '/^IPAddressAllow=192\.168\.0\.0\/16$/d' \
-    contrib/lcdd.service
+    contrib/lcdd.service > "$srcdir/lcdd.service"
   # fail if the unit in contrib/ no longer matches the edits above
-  grep -q '^ExecStart=/usr/bin/lcdd ' contrib/lcdd.service
-  grep -q '^SupplementaryGroups=uucp$' contrib/lcdd.service
-  test "$(grep -c '^IPAddressAllow=' contrib/lcdd.service)" -eq 1
-  grep -q '^IPAddressAllow=localhost$' contrib/lcdd.service
+  grep -q '^ExecStart=/usr/bin/lcdd ' "$srcdir/lcdd.service"
+  grep -q '^SupplementaryGroups=uucp$' "$srcdir/lcdd.service"
+  test "$(grep -c '^IPAddressAllow=' "$srcdir/lcdd.service")" -eq 1
+  grep -q '^IPAddressAllow=localhost$' "$srcdir/lcdd.service"
 }
 
 build() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  # the archive has no .git; git archive stores the commit id in its header
-  LCDD_GIT_HASH=$(gzip -dc "$srcdir/$pkgname-$pkgver.tar.gz" | git get-tar-commit-id | cut -c 1-7)
-  export LCDD_GIT_HASH
   cargo build --frozen --release
 }
 
 check() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo test --frozen --release
 }
 
 package() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgname"
   install -Dm0755 -t "$pkgdir/usr/bin" target/release/lcdd target/release/lcdd-mcp
   install -Dm0644 contrib/man/lcdd.8 "$pkgdir/usr/share/man/man8/lcdd.8"
   install -Dm0644 contrib/man/lcdd-mcp.1 "$pkgdir/usr/share/man/man1/lcdd-mcp.1"
   install -Dm0644 -t "$pkgdir/usr/share/bash-completion/completions" \
     contrib/bash-completion/lcdd contrib/bash-completion/lcdd-mcp
-  install -Dm0644 contrib/lcdd.service "$pkgdir/usr/lib/systemd/system/lcdd.service"
+  install -Dm0644 "$srcdir/lcdd.service" "$pkgdir/usr/lib/systemd/system/lcdd.service"
   install -Dm0644 -t "$pkgdir/usr/share/doc/$pkgname" README.md CHANGELOG.md docs/API.md
   install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

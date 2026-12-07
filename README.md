@@ -99,7 +99,7 @@ They complete the options and their fixed values (`--initial-power` modes, `--br
 
 ### Arch Linux
 
-[contrib/arch/PKGBUILD](contrib/arch/PKGBUILD) builds an x86_64 package from the source archive of a release tag with `makepkg`. It runs the unit tests and installs the binaries to `/usr/bin`, the man pages, the bash completions, the unit file and the license. In the packaged unit the binary path is `/usr/bin/lcdd`, the group is `uucp` and `IPAddressAllow=` lists only `localhost`. The device and the network are set in a drop-in, which an upgrade keeps:
+[contrib/arch/PKGBUILD](contrib/arch/PKGBUILD) builds an x86_64 package of the latest release with `makepkg`: it clones the GitHub repository, takes the highest tag `vX.Y.Z` as `pkgver` and builds that tag. It runs the unit tests and installs the binaries to `/usr/bin`, the man pages, the bash completions, the unit file and the license. In the packaged unit the binary path is `/usr/bin/lcdd`, the group is `uucp` and `IPAddressAllow=` lists only `localhost`. The device and the network are set in a drop-in, which an upgrade keeps:
 
 ```bash
 cd contrib/arch && make install
@@ -129,7 +129,7 @@ Use your device path and its device unit (see [Install the unit](#install-the-un
 sudo systemctl enable --now lcdd.service
 ```
 
-[contrib/arch/Makefile](contrib/arch/Makefile) wraps the commands: `make` builds the package, `make install` builds and installs it, `make srcinfo` writes `.SRCINFO` for the AUR, `make lint` runs `namcap`, `make clean` removes the build output, the downloaded source archive and `.SRCINFO`. For another release, set `pkgver` and run `make sums` (`updpkgsums` from the package `pacman-contrib`).
+[contrib/arch/Makefile](contrib/arch/Makefile) wraps the commands: `make` builds the package, `make install` builds and installs it, `make srcinfo` writes `.SRCINFO` for the AUR, `make lint` runs `namcap`, `make clean` removes `build/` and `.SRCINFO`. makepkg runs in `build/` on a copy of the PKGBUILD, because it writes the `pkgver` of the release back into the file; the clone in `build/lcdd` is fetched again by the next build. After a new release, `make install` upgrades the package.
 
 ## Usage
 
