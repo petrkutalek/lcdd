@@ -14,6 +14,7 @@ use rustix::termios::{
 
 /// Nominal baud rate used by the Python implementation (irrelevant for CDC ACM throughput).
 const BAUD: u32 = 115_200;
+
 /// Read timeout in tenths of a second (termios VTIME).
 const READ_TIMEOUT_DS: u8 = 10;
 

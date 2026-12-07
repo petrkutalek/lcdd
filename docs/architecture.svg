@@ -48,12 +48,12 @@
   <rect class="hot" x="290" y="260" width="400" height="190" rx="6"/>
   <text x="490" y="284" text-anchor="middle" class="t">Serial worker (1 thread, sole owner of the port)</text>
   <text x="304" y="308" class="s">waits on Condvar (gen change / control change / reconnect)</text>
-  <text x="304" y="330" class="s">a) control commands first (6 B, never inside a bitmap)</text>
+  <text x="304" y="330" class="s">a) under lock: note write_gen, power and brightness</text>
   <text x="304" y="352" class="s">b) diff(desired, panel) over the whole FB (153 600 u16 compares)</text>
   <text x="304" y="374" class="s">c) row spans → bands → column-gap split → merge (cost model)</text>
-  <text x="304" y="396" class="s">d) under lock: copy rect pixels, record flushed_gen, unlock</text>
-  <text x="304" y="418" class="s">e) DISPLAY_BITMAP + payload per rect, tcdrain()</text>
-  <text x="304" y="440" class="s">f) panel FB ← sent pixels; publish flush log (watch)</text>
+  <text x="304" y="396" class="s">d) copy the pixels of the rects, unlock</text>
+  <text x="304" y="418" class="s">e) [SCREEN_OFF], bitmaps, tcdrain(), [SCREEN_ON, brightness]</text>
+  <text x="304" y="440" class="s">f) panel FB ← sent pixels; flushed_gen; publish flush log</text>
   <path class="ln dash" d="M590,140 L590,258"/>
   <path class="ln dash" d="M640,216 L640,258"/>
 
@@ -77,5 +77,5 @@
   <path class="ln dash" d="M250,190 L250,520 L288,520"/>
   <text x="40" y="454" class="s">HTTP task awaits the flush log</text>
   <text x="40" y="470" class="s">until flushed_gen ≥ its gen</text>
-  <text x="40" y="486" class="s">(wait=1; timeout → 503, flushed:false)</text>
+  <text x="40" y="486" class="s">(wait=1; timeout → 503)</text>
 </svg>

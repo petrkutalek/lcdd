@@ -61,10 +61,6 @@ The hardware tools `lcdd bench` and `lcdd probe` are left out of the default bui
 cargo build --release --features hw-tests
 ```
 
-```bash
-cargo test
-```
-
 The binaries are `target/release/lcdd` (daemon; with `hw-tests` also bench and probe) and `target/release/lcdd-mcp` (MCP bridge). Their only runtime dependency is the C library. The release profile is tuned for size (about 1.2 MB and 0.48 MB, [docs/DESIGN.md §9.1](docs/DESIGN.md#91-release-profile)).
 
 ### Prebuilt binaries
@@ -254,7 +250,7 @@ Claude Code:
 claude mcp add lcd -- /usr/local/bin/lcdd-mcp --daemon 127.0.0.1:8523
 ```
 
-Claude Desktop and other clients with the `mcpServers` format:
+Claude Desktop (`claude_desktop_config.json`) and other clients with the `mcpServers` format:
 
 ```json
 { "mcpServers": { "lcd": { "command": "/usr/local/bin/lcdd-mcp", "args": ["--daemon", "127.0.0.1:8523"] } } }
@@ -270,76 +266,7 @@ Details, error handling and a message trace for an in-house client: [docs/DESIGN
 
 ## systemd
 
-The unit file is [contrib/lcdd.service](contrib/lcdd.service). Install it as `/etc/systemd/system/lcdd.service`:
-
-```ini
-[Unit]
-Description=USB LCD display daemon (lcdd)
-# stopped before the network at shutdown; network-online.target is not needed for
-# --listen 0.0.0.0 (binding the wildcard address needs no configured interface)
-After=network.target
-# The display is addressed by the USB port it is plugged into (/dev/serial/by-path/).
-# All modules report the same serial number, so /dev/serial/by-id/ cannot tell two of
-# them apart; by-path can, but it changes when the cable is moved to another port.
-# For a single display that may move between ports, use its /dev/serial/by-id/ path.
-# The path appears in ExecStart=, After= and WantedBy=. To change it:
-#   ls -l /dev/serial/by-path/
-#   systemd-escape -p --suffix=device /dev/serial/by-path/NAME
-# and put the path in ExecStart= and the escaped unit name in After= and WantedBy=.
-After=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
-
-[Service]
-Type=exec
-ExecStart=/usr/local/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
-Restart=always
-RestartSec=2
-
-DynamicUser=yes
-# group that owns /dev/ttyACM* (Debian/Ubuntu/Fedora: dialout, Arch: uucp)
-SupplementaryGroups=dialout
-DevicePolicy=closed
-DeviceAllow=char-ttyACM rw
-
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-ProtectProc=invisible
-ProcSubset=pid
-UMask=0077
-
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectKernelLogs=yes
-ProtectControlGroups=yes
-ProtectClock=yes
-ProtectHostname=yes
-RestrictNamespaces=yes
-RestrictRealtime=yes
-RestrictSUIDSGID=yes
-LockPersonality=yes
-MemoryDenyWriteExecute=yes
-NoNewPrivileges=yes
-CapabilityBoundingSet=
-AmbientCapabilities=
-SystemCallArchitectures=native
-SystemCallFilter=@system-service
-SystemCallFilter=~@privileged @resources
-SystemCallErrorNumber=EPERM
-
-# network: TCP on loopback and the local subnet; narrow the subnet to match yours
-RestrictAddressFamilies=AF_INET AF_INET6
-IPAddressDeny=any
-IPAddressAllow=localhost
-IPAddressAllow=192.168.0.0/16
-
-# resources: 4 threads, at most 8 while images are decoded; at most 32 connections with
-# request bodies of at most 2 MiB each
-TasksMax=16
-MemoryMax=128M
-
-[Install]
-WantedBy=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
-```
+The unit file is [contrib/lcdd.service](contrib/lcdd.service); its comments name each setting that depends on the system. It runs `lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash` on the display's `/dev/serial/by-path/` name in a hardened sandbox, and is started when that device appears. Installation steps are in [Install the unit](#install-the-unit) below; the subsections explain the settings.
 
 ### What differs from the daemon defaults
 
@@ -402,7 +329,7 @@ Both stay the same when the device re-enumerates as `ttyACM1` after a replug. Th
 
 udev also creates a by-path name with the USB revision (`...-usbv2-0:4:1.0`); the unit uses the name without it, which older udev versions also create.
 
-### Install
+### Install the unit
 
 1. Find the device path (see [Device path](#device-path)):
 

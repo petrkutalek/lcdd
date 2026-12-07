@@ -11,6 +11,7 @@ pub struct Framebuffer {
 }
 
 impl Framebuffer {
+    /// A framebuffer filled with `color`.
     pub fn new(width: u16, height: u16, color: u16) -> Framebuffer {
         Framebuffer { width, height, px: vec![color; usize::from(width) * usize::from(height)] }
     }

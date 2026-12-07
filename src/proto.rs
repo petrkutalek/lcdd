@@ -9,6 +9,9 @@ pub const COORD_MAX: u16 = 1023;
 /// Length of the command header; most commands consist of the header alone.
 pub const HEADER_LEN: usize = 6;
 
+/// Length of SET_ORIENTATION and SET_MIRROR: the header followed by data and zero padding.
+pub const LONG_COMMAND_LEN: usize = 16;
+
 /// Native panel size in portrait orientation.
 pub const PANEL_WIDTH: u16 = 320;
 pub const PANEL_HEIGHT: u16 = 480;
@@ -21,6 +24,7 @@ pub fn sub_revision(reply: &[u8]) -> Option<&'static str> {
     (reply == HELLO_USBMONITOR_3_5).then_some("USBMONITOR_3_5")
 }
 
+/// Command codes.
 mod cmd {
     pub const HELLO: u8 = 69;
     pub const RESET: u8 = 101;
@@ -150,24 +154,38 @@ pub fn brightness(level: u8) -> Option<[u8; HEADER_LEN]> {
     Some(header(cmd::SET_BRIGHTNESS, absolute, 0, 0, 0))
 }
 
-/// SET_ORIENTATION is a 16-byte command: header, orientation + 100,
-/// logical width and height (big-endian), zero padding.
-pub fn set_orientation(o: Orientation) -> [u8; 16] {
+/// Sets the orientation: header, orientation + 100, logical width and height
+/// (big-endian), zero padding.
+pub fn set_orientation(o: Orientation) -> [u8; LONG_COMMAND_LEN] {
     let (w, h) = o.size();
-    let mut buf = [0u8; 16];
-    buf[..6].copy_from_slice(&header(cmd::SET_ORIENTATION, 0, 0, 0, 0));
-    buf[6] = o as u8 + 100;
+    let mut buf = long_command(cmd::SET_ORIENTATION);
+    buf[HEADER_LEN] = o as u8 + 100;
     buf[7..9].copy_from_slice(&w.to_be_bytes());
     buf[9..11].copy_from_slice(&h.to_be_bytes());
     buf
 }
 
-/// Command codes of the rev. A firmware: the ones lcdd uses and the others the Python
-/// implementation defines (RESET, CLEAR, TO_BLACK, SET_MIRROR, DISPLAY_PIXELS and two
-/// unnamed ones). When the firmware loses bytes, it parses the following pixel data as
-/// 6-byte commands (issue #9), so no pixel byte sent may have one of these values.
+/// Sets mirror mode 0 (normal, not mirrored): header, mode, zero padding. The vendor's
+/// Studio sends it at every start before the orientation, so a mode left by another
+/// host program does not persist into lcdd.
+pub fn set_mirror_normal() -> [u8; LONG_COMMAND_LEN] {
+    long_command(cmd::SET_MIRROR)
+}
+
+/// A 16-byte command: the header with zero coordinates, data from byte 6 on.
+fn long_command(code: u8) -> [u8; LONG_COMMAND_LEN] {
+    let mut buf = [0u8; LONG_COMMAND_LEN];
+    buf[..HEADER_LEN].copy_from_slice(&header(code, 0, 0, 0, 0));
+    buf
+}
+
+/// Command codes of the rev. A firmware: the ones lcdd sends and the others the Python
+/// implementation defines (CLEAR, TO_BLACK, DISPLAY_PIXELS and two unnamed ones). When the
+/// firmware loses bytes, it parses the following pixel data as 6-byte commands (issue #9),
+/// so no pixel byte sent may have one of these values.
 pub const COMMAND_CODES: [u8; 13] = [40, 41, 69, 101, 102, 103, 108, 109, 110, 121, 122, 195, 197];
 
+/// Whether `b` is one of `COMMAND_CODES`.
 const fn is_command_code(b: u8) -> bool {
     let mut i = 0;
     while i < COMMAND_CODES.len() {
@@ -179,53 +197,59 @@ const fn is_command_code(b: u8) -> bool {
     false
 }
 
-/// High byte of an RGB565 pixel (`rrrrrggg`) as sent: a command code becomes the nearest
-/// value with red one step lower, or higher where that is not safe. Green is unchanged.
+/// High byte of an RGB565 pixel (`rrrrrggg`) as sent: a command code becomes the value
+/// with red one step lower, or one step higher where that is not safe. Green is unchanged.
+const fn safe_high(b: u8) -> u8 {
+    if !is_command_code(b) {
+        b
+    } else if b >= 8 && !is_command_code(b - 8) {
+        b - 8
+    } else if b <= 0xF7 && !is_command_code(b + 8) {
+        b + 8
+    } else {
+        panic!("no safe high byte")
+    }
+}
+
+/// Low byte of an RGB565 pixel (`gggbbbbb`) as sent: a command code becomes the nearest
+/// value with blue at most two steps away (lower first). Green is unchanged.
+const fn safe_low(b: u8) -> u8 {
+    if !is_command_code(b) {
+        return b;
+    }
+    let blue = (b & 0x1F) as i16;
+    let deltas = [-1i16, 1, -2, 2];
+    let mut k = 0;
+    while k < deltas.len() {
+        let nb = blue + deltas[k];
+        if nb >= 0 && nb <= 31 {
+            let c = (b & 0xE0) | nb as u8;
+            if !is_command_code(c) {
+                return c;
+            }
+        }
+        k += 1;
+    }
+    panic!("no safe low byte")
+}
+
+/// `safe_high` of every byte value, computed at compile time.
 const SAFE_HIGH: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = 0;
     while i < 256 {
-        let b = i as u8;
-        t[i] = if !is_command_code(b) {
-            b
-        } else if b >= 8 && !is_command_code(b - 8) {
-            b - 8
-        } else if b <= 0xF7 && !is_command_code(b + 8) {
-            b + 8
-        } else {
-            panic!("no safe high byte")
-        };
+        t[i] = safe_high(i as u8);
         i += 1;
     }
     t
 };
 
-/// Low byte of an RGB565 pixel (`gggbbbbb`) as sent: a command code becomes the nearest
-/// value with blue at most two steps away (lower first). Green is unchanged.
+/// `safe_low` of every byte value, computed at compile time.
 const SAFE_LOW: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = 0;
     while i < 256 {
-        let b = i as u8;
-        t[i] = b;
-        if is_command_code(b) {
-            let blue = (b & 0x1F) as i16;
-            let deltas = [-1i16, 1, -2, 2];
-            let mut found = false;
-            let mut k = 0;
-            while k < deltas.len() && !found {
-                let nb = blue + deltas[k];
-                if nb >= 0 && nb <= 31 {
-                    let c = (b & 0xE0) | nb as u8;
-                    if !is_command_code(c) {
-                        t[i] = c;
-                        found = true;
-                    }
-                }
-                k += 1;
-            }
-            assert!(found, "no safe low byte");
-        }
+        t[i] = safe_low(i as u8);
         i += 1;
     }
     t
@@ -237,15 +261,6 @@ const SAFE_LOW: [u8; 256] = {
 pub const fn wire_pixel(p: u16) -> [u8; 2] {
     let [lo, hi] = p.to_le_bytes();
     [SAFE_LOW[lo as usize], SAFE_HIGH[hi as usize]]
-}
-
-/// SET_MIRROR with mode 0 (normal, not mirrored). A 16-byte command like SET_ORIENTATION:
-/// header, mode, zero padding. The vendor's Studio sends it at every start before the
-/// orientation, so a mode left by another host program does not persist into lcdd.
-pub fn set_mirror_normal() -> [u8; 16] {
-    let mut buf = [0u8; 16];
-    buf[..6].copy_from_slice(&header(cmd::SET_MIRROR, 0, 0, 0, 0));
-    buf
 }
 
 /// RGB888 -> RGB565 by truncation (same as the Python implementation).

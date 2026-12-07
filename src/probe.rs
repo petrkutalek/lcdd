@@ -25,8 +25,7 @@ const YELLOW: u16 = proto::rgb565(255, 255, 0);
 /// Runs the interactive checks on `device`; questions and the summary go to standard output.
 pub fn run(device: &Path, brightness: u8) -> io::Result<()> {
     let mut port = Port::open(device)?;
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
+    let mut input = io::stdin().lock();
     let mut answers: Vec<(&str, String)> = Vec::new();
     // brightness is validated by the CLI parser
     let level = proto::brightness(brightness).expect("brightness 0..100");
@@ -68,7 +67,7 @@ pub fn run(device: &Path, brightness: u8) -> io::Result<()> {
 
     // step 3: brightness 0 %
     fill(&mut port, Orientation::Portrait, BLUE)?;
-    port.write_all(&proto::brightness(0).expect("valid level"))?;
+    port.write_all(&proto::brightness(0).expect("brightness 0..100"))?;
     port.drain()?;
     answers.push((
         "brightness 0 %",
@@ -80,7 +79,7 @@ pub fn run(device: &Path, brightness: u8) -> io::Result<()> {
     port.drain()?;
 
     let (w, h) = Orientation::Portrait.size();
-    let full = Rect::new(0, 0, w, h, (w, h)).expect("full screen rect");
+    let full = Rect::new(0, 0, w, h, (w, h)).expect("full-screen rectangle");
 
     // step 4: header separate, payload in one write()
     port.write_all(&full.bitmap_header())?;
@@ -119,6 +118,7 @@ pub fn run(device: &Path, brightness: u8) -> io::Result<()> {
     Ok(())
 }
 
+/// Prints `question` and returns the answer, trimmed.
 fn ask(input: &mut impl BufRead, question: &str) -> io::Result<String> {
     print!("{question} ");
     io::stdout().flush()?;

@@ -90,6 +90,7 @@ pub fn serve<T>(service: Arc<Service>, listen: SocketAddr, stop: impl Future<Out
     result
 }
 
+/// Accepts connections and serves each in its own task, at most `MAX_CONNECTIONS` at a time.
 async fn accept_loop(service: Arc<Service>, listener: TcpListener) {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     // the limit is logged once each time it is reached, not for every refused connection
@@ -273,6 +274,7 @@ where
     }
 }
 
+/// Reads a JSON body of at most `MAX_JSON_BODY` bytes; requires `Content-Type: application/json`.
 async fn json_body<T, B>(headers: &HeaderMap, body: B) -> Result<T, Reply>
 where
     T: DeserializeOwned,
@@ -346,6 +348,7 @@ fn bad_request(msg: String) -> Reply {
     error(StatusCode::BAD_REQUEST, &msg)
 }
 
+/// Error reply with the status that `e` maps to.
 fn service_error(e: Error) -> Reply {
     match e {
         Error::BadRequest(m) => error(StatusCode::BAD_REQUEST, &m),
@@ -357,6 +360,7 @@ fn service_error(e: Error) -> Reply {
     }
 }
 
+/// 200 with `v` as JSON, or the error reply.
 fn result<T: Serialize>(r: Result<T, Error>) -> Result<Reply, Reply> {
     r.map(|v| json(StatusCode::OK, &v)).map_err(service_error)
 }

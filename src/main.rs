@@ -1,7 +1,8 @@
+use std::io;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use lcdd::cli::{self, DaemonArgs, InitialPower, OnExit};
+use lcdd::cli::{self, Command, DaemonArgs, InitialPower, OnExit};
 use lcdd::constants::{DISPLAY, SPLASH_PNG, STOP_TIMEOUT};
 use lcdd::fb::Framebuffer;
 use lcdd::proto::Rect;
@@ -20,26 +21,26 @@ fn main() -> ExitCode {
     };
 
     let result = match cmd {
-        cli::Command::Help => {
+        Command::Help => {
             println!("{}", cli::USAGE);
             return ExitCode::SUCCESS;
         }
-        cli::Command::Version => {
+        Command::Version => {
             println!("lcdd {}", lcdd::version());
             return ExitCode::SUCCESS;
         }
         #[cfg(feature = "hw-tests")]
-        cli::Command::Bench(a) => bench::run(&a.device, a.brightness).map_err(|e| with_device(&a.device, e)),
+        Command::Bench(a) => bench::run(&a.device, a.brightness).map_err(|e| with_device(&a.device, e)),
         #[cfg(feature = "hw-tests")]
-        cli::Command::Probe(a) => probe::run(&a.device, a.brightness).map_err(|e| with_device(&a.device, e)),
+        Command::Probe(a) => probe::run(&a.device, a.brightness).map_err(|e| with_device(&a.device, e)),
         #[cfg(not(feature = "hw-tests"))]
-        cli::Command::Bench(_) | cli::Command::Probe(_) => {
+        Command::Bench(_) | Command::Probe(_) => {
             eprintln!(
                 "lcdd: bench and probe are not in this build; rebuild with: cargo build --release --features hw-tests"
             );
             return ExitCode::from(2);
         }
-        cli::Command::Daemon(a) => daemon(a),
+        Command::Daemon(a) => daemon(a),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -51,17 +52,19 @@ fn main() -> ExitCode {
 }
 
 #[cfg(feature = "hw-tests")]
-fn with_device(device: &std::path::Path, e: std::io::Error) -> std::io::Error {
-    std::io::Error::new(e.kind(), format!("{}: {e}", device.display()))
+/// Prefixes the error of a hardware tool with the device path.
+fn with_device(device: &std::path::Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", device.display()))
 }
 
-fn daemon(a: DaemonArgs) -> std::io::Result<()> {
+/// Runs the daemon until SIGTERM or SIGINT.
+fn daemon(a: DaemonArgs) -> io::Result<()> {
     let (r, g, b) = a.background;
     let mut desired = Framebuffer::new(DISPLAY.0, DISPLAY.1, proto::rgb565(r, g, b));
     if a.initial_power == InitialPower::Splash {
         // part of the initial content, so the first flush already carries the splash
         let rgba = service::decode(SPLASH_PNG, DISPLAY.0, DISPLAY.1)
-            .map_err(|e| std::io::Error::other(format!("built-in splash screen: {e}")))?;
+            .map_err(|e| io::Error::other(format!("built-in splash screen: {e}")))?;
         let full = Rect::new(0, 0, DISPLAY.0, DISPLAY.1, DISPLAY).expect("full-screen rectangle");
         desired.blend_rgba(full, &rgba);
     }

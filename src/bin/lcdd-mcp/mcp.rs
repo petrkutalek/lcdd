@@ -13,11 +13,13 @@ use lcdd::service::{DrawResult, Error, Status, parse_rgb};
 /// Supported protocol revisions, newest first. The tool subset used here is identical in all.
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
+/// JSON-RPC 2.0 error codes.
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 
+/// `instructions` of the `initialize` result: usage hints for the model.
 const INSTRUCTIONS: &str = "Controls a 320x480 pixel USB LCD in portrait orientation, origin top-left. \
 Use get_screenshot to see the current content. Images must have exactly the size given by w and h; \
 transparent PNG pixels keep the existing content. Only changed pixels are sent to the device; \
