@@ -4,7 +4,7 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 
 ## Unreleased
 
-- `contrib/arch/PKGBUILD`: Arch Linux package built with `makepkg` from the source archive of a release tag. It installs the binaries to `/usr/bin`, the man pages, the bash completions and the unit file with `/usr/bin/lcdd` and the group `uucp`; `--version` shows the commit hash read from the archive.
+- `contrib/arch/PKGBUILD`: Arch Linux package for x86_64, built with `makepkg` from the source archive of a release tag. It installs the binaries to `/usr/bin`, the man pages, the bash completions and the unit file with `/usr/bin/lcdd` and the group `uucp`; `--version` shows the commit hash read from the archive.
 - The default of `--initial-power` is `splash` (was `first-image`): after start the daemon shows the built-in splash screen. `--initial-power first-image` keeps the previous behavior.
 - At connect, reconnect and after `POST /reset` the daemon sends `SET_MIRROR` with mode 0 (normal) between HELLO and the orientation, as the vendor's Studio does at every start, so a mirror mode left on the module by another program does not show lcdd's content mirrored. The end-to-end simulator decodes `SET_MIRROR`.
 - Documentation: `docs/DESIGN.md` §3.4 compares the protocol with the vendor's description (TurzxOpenSource `docs/serial-protocol.md`) and its Windows implementation, and lists the open points: command code 255 is not avoided in pixel data, and whether the device answers it is not known.
