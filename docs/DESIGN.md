@@ -33,7 +33,7 @@
 | Image size ≠ `w`×`h` | `422`, no scaling |
 | `/image` completion | `wait=1` by default (answer after the data reached the device) |
 | MCP | only as a separate bridge `lcdd-mcp` (MCP over stdio ↔ the daemon's REST API); the daemon itself has no MCP code path and no `/mcp` endpoint (§11) |
-| Power after start | `--initial-power off\|on\|first-image\|splash`, default `first-image` (screen off until the first `/image` or `/fill` is drawn) |
+| Power after start | `--initial-power off\|on\|first-image\|splash`, default `splash` (the built-in splash screen is drawn while the screen is off, then the screen turns on) |
 | Power at exit | `--on-exit off\|keep`, default `off`: on `SIGTERM`/`SIGINT` the screen is switched off (§4.6) |
 | Splash screen | built into the binary (`include_bytes!`, `assets/splash.png`), shown with `--initial-power splash`; no file access at runtime |
 
@@ -174,10 +174,10 @@ When USB is connected, the display powers up showing a white screen. At INIT the
 
 | Mode | Behavior |
 |---|---|
-| `first-image` (default) | the screen stays off until the first `/image` or `/fill` has been flushed, then it turns on; the first visible content is `--background` plus that drawing |
+| `first-image` | the screen stays off until the first `/image` or `/fill` has been flushed, then it turns on; the first visible content is `--background` plus that drawing |
 | `off` | the screen stays off until `POST /power {"on": true}`; images are stored in the desired FB |
 | `on` | the screen turns on at once, showing `--background` |
-| `splash` | the built-in splash screen is put into the desired FB before the worker starts, and the screen turns on after the first flush has drawn it. Client drawings replace it where they cover it (only changed regions are sent). `--background` is not visible, because the splash covers the whole display |
+| `splash` (default) | the built-in splash screen is put into the desired FB before the worker starts, and the screen turns on after the first flush has drawn it. Client drawings replace it where they cover it (only changed regions are sent). `--background` is not visible, because the splash covers the whole display |
 
 Further rules:
 - `POST /power` overrides the state at any time.

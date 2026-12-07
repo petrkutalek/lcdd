@@ -298,7 +298,8 @@ def main():
         fake = FakeDisplay(link)
         log = []
         with subprocess.Popen(
-            [binary, "--listen", f"127.0.0.1:{PORT}", "--background", "102030", "--brightness", "40", link],
+            [binary, "--listen", f"127.0.0.1:{PORT}", "--background", "102030", "--brightness", "40",
+             "--initial-power", "first-image", link],
             stderr=subprocess.PIPE,
             text=True,
         ) as proc:

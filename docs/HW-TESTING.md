@@ -119,7 +119,7 @@ Image.new('RGB', (100, 20), (0, 200, 0)).save('field.png')"
 Plug the display in. It shows its white power-up screen. Then start the daemon:
 
 ```bash
-./target/release/lcdd /dev/ttyACM0
+./target/release/lcdd --initial-power first-image /dev/ttyACM0
 ```
 
 Expected:
@@ -217,10 +217,10 @@ If the device comes back under a different name (`ttyACM1`), the daemon keeps re
 
 ### 8.7 Splash screen
 
-Stop the daemon and start it with the splash (replace the device path):
+Stop the daemon and start it with the default `--initial-power splash` (replace the device path):
 
 ```bash
-./target/release/lcdd --initial-power splash /dev/ttyACM0
+./target/release/lcdd /dev/ttyACM0
 ```
 
 Expected:
@@ -233,7 +233,7 @@ Expected:
 
 Check in a dark room; the backlight glow of a black screen is hard to see in daylight.
 
-1. Start the daemon with the default `--initial-power first-image`. Expected: after the white power-up screen, the display is completely dark (no backlight glow).
+1. Start the daemon with `--initial-power first-image`. Expected: after the white power-up screen, the display is completely dark (no backlight glow).
 2. Send an image (§8.2). Expected: the image appears.
 3. Switch off:
    ```bash
