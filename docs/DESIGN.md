@@ -50,7 +50,7 @@ With CDC ACM the baud rate set on the host does not limit throughput: data trave
 
 ## 3. Protocol (rev. A)
 
-Source: `library/lcd/lcd_comm_rev_a.py`, `lcd_comm.py` and `serialize.py` from turing-smart-screen-python.
+Source: `library/lcd/lcd_comm_rev_a.py`, `lcd_comm.py` and `serialize.py` from turing-smart-screen-python. The vendor's own description of the same protocol is compared in §3.4.
 
 ### 3.1 Command header
 
@@ -92,6 +92,49 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the orientation before `SCREEN_OFF` at init, and brightness only while the screen is to be on. Measured later by hand (2026-12-07, §10.5): `SET_BRIGHTNESS` sent while the screen is off switches it on, backlight and content, as `SCREEN_ON` does, and a `SCREEN_OFF` after it leaves the display completely dark; `SET_ORIENTATION` alone does not switch it on. The manufacturer's description names 110 "wake / backlight" and 109 "wake". When the screen goes on together with a brightness command, lcdd therefore sends only `SET_BRIGHTNESS`; `SCREEN_ON` is sent only when the level is unchanged.
 8. **Unused commands.** The Python code also defines CLEAR (white, portrait only), TO_BLACK (untested) and SET_MIRROR. DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used. RESET is sent only on `POST /reset` (§4.7).
 9. **Lost bytes turn pixel data into commands** ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). Under sustained load the firmware loses bytes that USB has delivered and acknowledged; usbmon shows a correct stream from the host. The pixel counter of a bitmap then runs into the following bytes, and the firmware parses later pixel data as 6-byte commands, with the command code in byte 5 of each group. A captured case: one byte lost before a rectangle of color `0x776E` (bytes `6E 77`) gave `SET_BRIGHTNESS` with values 278 and 477, and the display became much brighter. The protocol has no acknowledgement, so the loss cannot be detected. lcdd therefore sends no pixel byte equal to a command code (`proto::COMMAND_CODES`: the codes of §3.2, those of item 8, `DISPLAY_PIXELS`, `SET_MIRROR` (122) and the unnamed codes 40 and 41 of the Python implementation). In the high byte (`rrrrrggg`) red moves one step down, or up where that is not safe; in the low byte (`gggbbbbb`) blue moves at most two steps; green never changes (`proto::wire_pixel`). About 10 % of the RGB565 colors change (6 487 of 65 536); the desired FB, the panel FB and `GET /framebuffer` keep the exact values. On the display a changed color takes the color of a neighboring step: in a ramp two or three neighboring steps merge. Which steps merge depends on the other channel bits; with green 43 and red 0, blue steps 4–6 and 11–13 merge into one band each. Of the test patterns, `03_ramps` loses red step 5 (equal to step 4), and a few grays in `03_ramps`, `05_gamma` and `06_levels` move by one step; `17_command_codes` shows the effect (HW-TESTING §8.9, §8.14). A shifted bitmap can still be drawn wrong until its area changes again; header bytes are not changed, and firmware commands not listed in the Python implementation are not covered.
+
+### 3.4 Comparison with the vendor's description
+
+Source: [xushouzun/TurzxOpenSource](https://github.com/xushouzun/TurzxOpenSource), `docs/serial-protocol.md` at commit `3268dc3` (2026-11-25), and the code that implements it in the vendor's Windows program "Studio": `src/TURZX.WinUsbDisplay.Studio/NativeTheme/NativeThemeSerialSession.cs` and `NativeThemeDevice.cs`. The document describes the device `1A86:5722` with `USB35INCH` in its USB instance name, the same device as in §2. It calls commands "registers". This comparison is a document review only; nothing in it was run on the hardware.
+
+**Agrees**
+
+| Topic | Vendor | lcdd (§2, §3) |
+|---|---|---|
+| Identification | VID:PID `1A86:5722`, `USB35INCH` in the instance name. A code comment says the same VID:PID is also used by other device types (e.g. digit displays), told apart by `USB35INCH` | VID `0x1a86`, PID `0x5722`, serial `USB35INCHIPSV2` |
+| Line settings | 115200 Bd, 8N1, no flow control, DTR and RTS on | 115200 Bd, 8N1, `CRTSCTS` cleared. lcdd does not set the modem lines itself; the Linux tty layer raises DTR and RTS when the port is opened with a baud rate other than 0 |
+| Header | 6 bytes, four 10-bit coordinates X, Y, EndX, EndY, then the command byte; same bit layout, end coordinates inclusive | §3.1. The vendor's example `00 00 07 7D 3F C5` (480×320) decodes to `0, 0, 479, 319` |
+| 16-byte commands | the header takes the first 6 bytes of the 16-byte buffer, data from byte 6. A code comment: sending 6 + 16 bytes makes the firmware read 6 extra bytes and puts the following brightness and image commands out of step | `SET_ORIENTATION` is 16 bytes in total, written with one `write()` |
+| SET_BRIGHTNESS (110) | `X = 255 − level`, level 0 darkest, 255 brightest; level 0 = `3F C0 00 00 00 6E` | `x` = 0 brightest, 255 darkest; same bytes |
+| SCREEN_ON (109) | "wake", coordinates 0 | same |
+| SET_ORIENTATION (121) | byte 6 = 100 + type, width and height big-endian in bytes 7–10; landscape 480×320 = `… 79 66 01 E0 01 40 …` | same encoding; portrait = `… 79 64 01 40 01 E0 …` |
+| Orientation types | 0, 1 portrait; 2 landscape, 3 landscape inverted | `PORTRAIT=0`, `REVERSE_PORTRAIT=1`, `LANDSCAPE=2`, `REVERSE_LANDSCAPE=3` |
+| SET_MIRROR (122) | 16 bytes, byte 6 = mode, 0 = normal | code 122 in the Python implementation; not used by lcdd (§3.3 item 8) |
+| DISPLAY_BITMAP (197) | header with the rectangle, then RGB565, row-major, no row padding, low byte first; also used for changed regions only | §3.2, §5 |
+| Pixel conversion | `(r >> 3) << 11 \| (g >> 2) << 5 \| (b >> 3)` | same formula |
+| No acknowledgements | Studio reads nothing from the port; write errors are the only feedback | §3.3 item 1 |
+| No interleaving | one region or frame at a time | §3.3 item 2 |
+
+**Write pattern.** The document does not describe it; the code does. `SendRegion` writes the 6-byte header on its own, waits 10 ms, writes the whole pixel payload with one `Write()`, and waits 10 ms again. Other commands, 16-byte ones included, are one `Write()` each. This fits §10.3: the vendor's program also never puts the header and the payload into one write, and probe step 4 (header separate, payload in one `write()`) was drawn on the tested module. lcdd sends without the 10 ms pauses; with split writes no ignored data was observed (§10.4), but under sustained load the firmware loses bytes all the same (§3.3 item 9). Whether the pauses would change that is not known. The vendor's payload is not cut into chunks; how the Windows driver splits it into USB packets is not documented.
+
+**Differs**
+
+| Topic | Vendor | lcdd and measurements | Effect on lcdd |
+|---|---|---|---|
+| Transport | "CH340 serial port", a Windows COM port | on Linux the device binds to `cdc_acm` and appears as `/dev/ttyACM*` (§2). `0x1a86` is the vendor ID of WCH, the maker of the CH340 | none; the byte stream is the same |
+| Throughput | "at 115200 8N1 a full frame takes about 27 seconds" (307 200 B × 10 bit / 115 200 Bd = 26.7 s); Studio sends changed regions once per second | measured 246 kB/s, a full frame in 1.25 s; the baud rate setting has no effect (§10.2) | none; the vendor figure follows from the nominal baud rate, not from a measurement in the document |
+| Connection check | command 255, coordinates 0 (`00 00 00 00 00 FF`); no reply is read | HELLO (6× `0x45`, code 69), reply `01×6` | none. The vendor document does not mention HELLO |
+| Start-up | open; 100 ms; 255; 100 ms; brightness `X = 0` (brightest); `SCREEN_ON`; 100 ms; mirror 0; orientation; 500 ms; brightness; full frame drawn while the screen is on | HELLO; orientation; `SCREEN_OFF`; full frame while off; brightness, which switches the screen on (no `SCREEN_ON`, §3.3 item 7); no pauses (§4.4) | none observed. The vendor sends brightness before `SCREEN_ON`; brightness alone already switches the screen on (§3.3 item 7, §10.5) |
+| Mirror mode | set to 0 at every start | never sent; the mode after power-up is assumed normal | see the open points |
+| Native canvas | "the device canvas is 480 × 320"; landscape type 2 is Studio's default | panel 320×480; lcdd always sends portrait (type 0) | none; `SET_ORIENTATION` sets the logical size in every case |
+
+**Not in the vendor document.** `SCREEN_OFF` (108), RESET (101), HELLO (69), CLEAR (102), TO_BLACK (103), DISPLAY_PIXELS (195) and the codes 40 and 41 are not mentioned; Studio has no screen-off function. The document therefore has nothing on the backlight behavior of §3.3 item 7 (§10.5), on the per-packet processing of §3.3 item 3, on lost bytes (§3.3 item 9, [issue #9](https://github.com/petrkutalek/lcdd/issues/9)), or on the reset risk of §4.7.
+
+**Open points** (for a later hardware test; nothing is changed in the code):
+
+1. **Code 255 is not in `proto::COMMAND_CODES`.** The vendor lists 255 as a command. Pixel bytes `0xFF` are therefore sent unchanged, and after a byte loss (§3.3 item 9) a `0xFF` in byte 5 of a 6-byte group would be read as that command. What the firmware does with it is not documented. Adding 255 to the list would change every pixel byte `0xFF`, which includes both bytes of white (`0xFFFF`).
+2. **Mirror mode is not set.** If a previous program (Studio, turing-smart-screen-python) left the module mirrored, and the mode survives until lcdd starts, lcdd would draw mirrored. Whether the mode survives a reset or a USB power cycle is not documented. Sending `SET_MIRROR` 0 at INIT would cover it; where it goes relative to `SCREEN_OFF` matters for the backlight (§3.3 item 7) and would have to be checked like §10.5.
+3. **Reply to 255.** The vendor never reads from the port, so whether the device answers 255 is not known. HELLO (§3.2) stays the connection check of lcdd.
 
 ## 4. Architecture
 

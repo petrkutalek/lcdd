@@ -4,6 +4,7 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 
 ## Unreleased
 
+- Documentation: `docs/DESIGN.md` §3.4 compares the protocol with the vendor's description (TurzxOpenSource `docs/serial-protocol.md`) and its Windows implementation, and lists the open points: command code 255 is not avoided in pixel data, mirror mode is never set. No change in behavior.
 - When the screen is switched on together with a brightness command (first image, power on after a brightness change, redraw after a reconnect or reset), the daemon sends only `SET_BRIGHTNESS`, which switches the screen on as well; `SCREEN_ON` is sent only when the level is unchanged. Measured by hand: brightness sent while the screen is off switches it on with the content visible, and a later `SCREEN_OFF` leaves it completely dark. A full redraw with the screen on reports 307 212 B instead of 307 218 B.
 
 ## 2.1.0 – 2026-12-06
