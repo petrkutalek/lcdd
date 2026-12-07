@@ -394,8 +394,8 @@ impl Worker {
     /// `lcdd probe`), so turning on never shows a partially drawn frame.
     ///
     /// SET_BRIGHTNESS is sent only while the screen is on. Measured on the device: a
-    /// SET_BRIGHTNESS sent while the screen is off switches the backlight on again (register
-    /// 110 is "wake / backlight" in the manufacturer's document), and a later SCREEN_OFF leaves
+    /// SET_BRIGHTNESS sent while the screen is off switches the screen on again, backlight
+    /// and content (register 110 is "wake / backlight" in the manufacturer's document), and a later SCREEN_OFF leaves
     /// the backlight lit until SET_BRIGHTNESS has been sent with the screen on
     /// (docs/DESIGN.md §3.3). A brightness change made while off is
     /// kept and sent right after SCREEN_ON.
@@ -495,7 +495,7 @@ impl Worker {
 
 /// After `OPEN_DELAY`: HELLO, mirror off, orientation, screen off (hides the white
 /// power-up screen), each followed by `SEND_GAP`.
-/// SCREEN_OFF comes last: SET_BRIGHTNESS after it would switch the backlight on again
+/// SCREEN_OFF comes last: SET_BRIGHTNESS after it would switch the screen on again
 /// (orientation alone does not; it is kept before SCREEN_OFF all the same).
 fn init(port: &mut Port) -> std::io::Result<Option<&'static str>> {
     thread::sleep(OPEN_DELAY);
