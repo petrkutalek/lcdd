@@ -2,7 +2,7 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
-## Unreleased
+## 2.1.1 – 2026-12-07
 
 - `contrib/arch/PKGBUILD`: Arch Linux package for x86_64, built with `makepkg` from the latest release tag of the GitHub repository (highest `vX.Y.Z`, set as `pkgver`); the tag must have a good OpenPGP signature by a key in `validpgpkeys`, whose public keys are in `contrib/arch/keys/pgp/`. It installs the binaries to `/usr/bin`, the man pages, the bash completions and the unit file with `/usr/bin/lcdd`, the group `uucp` and access from `localhost` only (device and subnet are set in a drop-in); `--version` shows the commit hash of the tag. `contrib/arch/Makefile` has targets to build, install, write `.SRCINFO`, run `namcap` and clean up.
 - The default of `--initial-power` is `splash` (was `first-image`): after start the daemon shows the built-in splash screen. `--initial-power first-image` keeps the previous behavior.
