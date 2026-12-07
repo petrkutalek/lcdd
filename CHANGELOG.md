@@ -5,6 +5,7 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 ## Unreleased
 
 - Documentation: `SET_BRIGHTNESS` (110) switches the screen on, like `SCREEN_ON` (109), as the vendor's protocol description says; DESIGN §3.2–§3.4 and §10.5, the README and code comments describe it so. No change in behavior.
+- `docs/diff-rects.svg`: the background grid is aligned with the pixel cells (it was offset by 8 px horizontally and 4 px vertically).
 
 ## 2.2.0 – 2026-12-07
 
