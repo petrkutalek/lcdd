@@ -70,8 +70,10 @@ Every version tag (`v2.1.0`, …) builds a GitHub release with static binaries (
 To publish a release, set the version in `Cargo.toml` and in the `.TH` lines of both man pages (`cargo test` checks that they match), add its section to `CHANGELOG.md`, then:
 
 ```bash
-git tag v2.1.0 && git push origin v2.1.0
+git tag -s -m v2.1.0 v2.1.0 && git push origin v2.1.0
 ```
+
+The tag is signed with OpenPGP (`-s`); the Arch package builds only signed tags (see [Signed release tags](#signed-release-tags)).
 
 ### Install
 
@@ -96,6 +98,88 @@ sudo install -D -m 0644 -t /usr/local/share/bash-completion/completions contrib/
 ```
 
 They complete the options and their fixed values (`--initial-power` modes, `--brightness` steps, the default `--listen` and `--daemon` addresses), the subcommands `bench` and `probe`, and the device: with nothing typed, the existing `/dev/serial/by-path/*`, `/dev/serial/by-id/*` and `/dev/ttyACM*` names, otherwise file names. Names with `:`, such as by-path names, complete as one word. In a release archive the files are in `man/` and `bash-completion/`.
+
+### Arch Linux
+
+[contrib/arch/PKGBUILD](contrib/arch/PKGBUILD) builds an x86_64 package of the latest release with `makepkg`: it clones the GitHub repository, takes the highest tag `vX.Y.Z` as `pkgver` and builds that tag. It runs the unit tests and installs the binaries to `/usr/bin`, the man pages, the bash completions, the unit file and the license. In the packaged unit the binary path is `/usr/bin/lcdd`, the group is `uucp` and `IPAddressAllow=` lists only `localhost`. The device and the network are set in a drop-in, which an upgrade keeps:
+
+```bash
+cd contrib/arch && make install
+```
+
+```bash
+sudo systemctl edit lcdd.service
+```
+
+```ini
+[Unit]
+After=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
+
+[Service]
+ExecStart=
+ExecStart=/usr/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
+IPAddressAllow=192.168.1.0/24
+
+[Install]
+WantedBy=
+WantedBy=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
+```
+
+Use your device path and its device unit (see [Install the unit](#install-the-unit), steps 1 and 2) and your subnet. `IPAddressAllow=` adds to `localhost`; the empty `ExecStart=` and `WantedBy=` clear the values of the packaged unit. For local use only, leave out `IPAddressAllow=` and set `--listen 127.0.0.1:8523`. Then:
+
+```bash
+sudo systemctl enable --now lcdd.service
+```
+
+[contrib/arch/Makefile](contrib/arch/Makefile) wraps the commands: `make` builds the package, `make install` builds and installs it, `make srcinfo` writes `.SRCINFO` for the AUR, `make lint` runs `namcap`, `make clean` removes `build/` and `.SRCINFO`. makepkg runs in `build/` on a copy of the PKGBUILD, because it writes the `pkgver` of the release back into the file; the clone in `build/lcdd` is fetched again by the next build. After a new release, `make install` upgrades the package.
+
+#### Signed release tags
+
+The PKGBUILD builds the highest tag `vX.Y.Z` only if it is an annotated tag of that name with a good OpenPGP signature by a key in `validpgpkeys`; otherwise `prepare()` stops with an error. It verifies against a keyring in `build/src/gnupg` that holds only the public keys in `contrib/arch/keys/pgp/<fingerprint>.asc`, so keys in your own keyring do not count. Tags up to `v2.1.0` are not signed.
+
+Once, on the machine that creates the tags:
+
+1. Create a signing key, unless you have one, and note its fingerprint (40 hex digits):
+
+   ```bash
+   gpg --quick-gen-key 'Your Name <you@example.com>' ed25519 sign 2y
+   ```
+
+   ```bash
+   gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }'
+   ```
+
+2. Let git sign tags with it:
+
+   ```bash
+   git config user.signingkey FINGERPRINT
+   ```
+
+   ```bash
+   git config tag.gpgSign true
+   ```
+
+3. Put the public key and the fingerprint into the package, and commit both:
+
+   ```bash
+   mkdir -p contrib/arch/keys/pgp && gpg --armor --export FINGERPRINT > contrib/arch/keys/pgp/FINGERPRINT.asc
+   ```
+
+   In `contrib/arch/PKGBUILD`: `validpgpkeys=('FINGERPRINT')`.
+
+4. Optionally add the public key to GitHub (Settings, SSH and GPG keys), which then marks the tags as verified.
+
+For each release, sign and check the tag before pushing it:
+
+```bash
+git tag -s -m v2.2.0 v2.2.0
+```
+
+```bash
+git verify-tag v2.2.0 && git push origin v2.2.0
+```
+
+When the key expires, extend it (`gpg --quick-set-expire FINGERPRINT 2y`) and export it to `keys/pgp/` again; a new key needs its own file and fingerprint in `validpgpkeys`.
 
 ## Usage
 
@@ -266,7 +350,7 @@ Details, error handling and a message trace for an in-house client: [docs/DESIGN
 
 ## systemd
 
-The unit file is [contrib/lcdd.service](contrib/lcdd.service); its comments name each setting that depends on the system. It runs `lcdd --listen 0.0.0.0:8523 --brightness 30 --initial-power splash` on the display's `/dev/serial/by-path/` name in a hardened sandbox, and is started when that device appears. Installation steps are in [Install the unit](#install-the-unit) below; the subsections explain the settings.
+The unit file is [contrib/lcdd.service](contrib/lcdd.service); its comments name each setting that depends on the system. It runs `lcdd --listen 0.0.0.0:8523 --brightness 30` on the display's `/dev/serial/by-path/` name in a hardened sandbox, and is started when that device appears. Installation steps are in [Install the unit](#install-the-unit) below; the subsections explain the settings.
 
 ### What differs from the daemon defaults
 

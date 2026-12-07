@@ -1,2 +1,9 @@
 /target
 __pycache__/
+# makepkg output in contrib/arch/ (build/ from make, the rest from makepkg run there)
+/contrib/arch/build/
+/contrib/arch/src/
+/contrib/arch/pkg/
+/contrib/arch/lcdd/
+/contrib/arch/*.pkg.tar.*
+/contrib/arch/.SRCINFO
