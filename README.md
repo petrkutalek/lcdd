@@ -261,7 +261,7 @@ Rules:
 - Connections stay open for further requests (HTTP/1.1 keep-alive) and are closed after 10 s without a request; at most 32 connections are open at a time ([docs/API.md §2.1](docs/API.md#21-connections)).
 - By default (`wait=1`) a drawing request returns once the data has been handed to the device (200). With `wait=0` it returns at once (202). A disconnected device gives 503 after 5 s; the change is kept and drawn after reconnect.
 - PNG transparency is composited over the current content.
-- `POST /brightness` while the display is off only stores the level; it is sent when the display is switched on. A brightness command sent to the device while its screen is off switches the backlight on again ([docs/DESIGN.md §10.5](docs/DESIGN.md#105-power-off-with-the-backlight-lit-2026-12-05)).
+- `POST /brightness` while the display is off only stores the level; it is sent when the display is switched on. The device's brightness command also switches the screen on ([docs/DESIGN.md §3.3](docs/DESIGN.md#33-properties-relevant-to-the-design), item 7).
 
 Examples:
 

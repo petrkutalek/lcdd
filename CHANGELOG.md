@@ -2,6 +2,10 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
+## Unreleased
+
+- Documentation: `SET_BRIGHTNESS` (110) switches the screen on, like `SCREEN_ON` (109), as the vendor's protocol description says; DESIGN §3.2–§3.4 and §10.5, the README and code comments describe it so. No change in behavior.
+
 ## 2.2.0 – 2026-12-07
 
 - `contrib/arch/PKGBUILD`: Arch Linux package for x86_64, built with `makepkg` from the latest release tag of the GitHub repository (highest `vX.Y.Z`, set as `pkgver`); the tag must have a good OpenPGP signature by a key in `validpgpkeys`, whose public keys are in `contrib/arch/keys/pgp/`. It installs the binaries to `/usr/bin`, the man pages, the bash completions and the unit file with `/usr/bin/lcdd`, the group `uucp` and access from `localhost` only (device and subnet are set in a drop-in); `--version` shows the commit hash of the tag. `contrib/arch/Makefile` has targets to build, install, write `.SRCINFO`, run `namcap` and clean up.
