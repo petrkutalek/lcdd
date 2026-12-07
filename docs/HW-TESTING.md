@@ -481,11 +481,13 @@ Stop the capture with Ctrl-C. Expected: URB lengths of 6 (headers and commands),
 
 ### 8.14 Sustained load with random colors (DESIGN §3.3 item 9)
 
-Draw random rectangles in random colors for an hour, so that the link stays busy:
+Draw random rectangles in random colors for an hour, so that the link stays busy. `tools/stress.py` sends them over one keep-alive connection with `wait=1`, so each flush starts right after the previous one; a shell loop with `curl` would leave a gap of a process start and a TCP connect between flushes:
 
 ```bash
-end=$((SECONDS + 3600)); while ((SECONDS < end)); do w=$((RANDOM % 320 + 1)); h=$((RANDOM % 480 + 1)); curl -s -o /dev/null -H 'Content-Type: application/json' -d "{\"x\":$((RANDOM % (321 - w))),\"y\":$((RANDOM % (481 - h))),\"w\":$w,\"h\":$h,\"color\":\"$(printf '%06x' $((RANDOM * 32768 + RANDOM)) | tail -c 6)\"}" http://127.0.0.1:8523/fill; done
+uv run python -I tools/stress.py --duration 3600
 ```
+
+`--colors issue9` fills with `70ec70` and black in turn: the pixel `0x776E` is sent as `6E 77`, and `0x6E` is `SET_BRIGHTNESS`, the case captured in issue #9. The tool prints a progress line every 10 s, so a fault seen on the display can be matched to a time, and the daemon's counters at the end.
 
 Expected: the display never switches off and its brightness never changes. Areas drawn wrong can still occur.
 
