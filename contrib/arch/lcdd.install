@@ -4,8 +4,13 @@ post_install() {
       ls -l /dev/serial/by-path/
       systemctl edit --full lcdd.service
     set the device path in ExecStart= and its device unit
-    (systemd-escape -p --suffix=device PATH) in After= and WantedBy=, then:
+    (systemd-escape -p --suffix=device PATH) in After= and WantedBy=.
+    Network access (the HTTP API has no authentication): the unit allows
+    clients from localhost and IPAddressAllow=192.168.0.0/16. Narrow that
+    subnet to your network, or for local use only remove that line and set
+    --listen 127.0.0.1:8523 in ExecStart=; keep IPAddressDeny=any. Then:
       systemctl enable --now lcdd.service
-    See /usr/share/doc/lcdd/README.md, section "Install the unit".
+    See /usr/share/doc/lcdd/README.md, sections "Network access" and
+    "Install the unit".
 MSG
 }
