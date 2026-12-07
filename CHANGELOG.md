@@ -2,7 +2,7 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
-## Unreleased
+## 2.1.1 – 2026-12-07
 
 - The default of `--initial-power` is `splash` (was `first-image`): after start the daemon shows the built-in splash screen. `--initial-power first-image` keeps the previous behavior.
 - At connect, reconnect and after `POST /reset` the daemon sends `SET_MIRROR` with mode 0 (normal) between HELLO and the orientation, as the vendor's Studio does at every start, so a mirror mode left on the module by another program does not show lcdd's content mirrored. The end-to-end simulator decodes `SET_MIRROR`.
