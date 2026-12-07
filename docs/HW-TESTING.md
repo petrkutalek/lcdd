@@ -45,7 +45,7 @@ Then unplug the display and plug it back in.
 
 ## 2. Build and unit tests
 
-`lcdd probe` and `lcdd bench` (§3–7) need the cargo feature `hw-tests`:
+`lcdd probe` and `lcdd bench` (§4, §5) need the cargo feature `hw-tests`:
 
 ```bash
 cargo build --release --features hw-tests
@@ -310,7 +310,7 @@ Expected with the default `--mode full` (ball radius 20 px, 6 px per frame): abo
 
 ### 8.11 Installed service in the systemd sandbox (DESIGN §10.6)
 
-The unit in `contrib/` runs the daemon under a system call filter (`SystemCallFilter=`) with `SystemCallErrorNumber=EPERM`. A blocked call therefore does not kill the process and is not logged by the kernel; it fails with `EPERM`, which the daemon reports as `Operation not permitted (os error 1)`. A clean start alone does not show that every code path is allowed, so each path is run once. Install the unit as described in the README, then:
+The unit in `contrib/` runs the daemon under a system call filter (`SystemCallFilter=`) with `SystemCallErrorNumber=EPERM`. A blocked call therefore does not kill the process and is not logged by the kernel; it fails with `EPERM`, which the daemon reports as `Operation not permitted (os error 1)`. A clean start alone does not show that every code path is allowed, so each path is run once. Install the unit as described in the [README](../README.md#install-the-unit), then:
 
 ```bash
 systemctl status lcdd
@@ -525,7 +525,7 @@ Then draw again (e.g. the fill above with another color). Expected: drawn at onc
 
 If the log says `device still present after 5 s`, the module did not restart on RESET; note what the display showed.
 
-After a system resume (optional): suspend the computer with the display attached and the daemon running, resume, and note what the display shows. Then send the reset above and note whether that restores it. With the sleep hook from the README, check that the display is redrawn after resume without further action.
+After a system resume (optional): suspend the computer with the display attached and the daemon running, resume, and note what the display shows. Then send the reset above and note whether that restores it. With the sleep hook from the [README](../README.md#after-a-system-resume), check that the display is redrawn after resume without further action.
 
 ### 8.16 What to report
 

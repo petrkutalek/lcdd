@@ -43,9 +43,10 @@ MAX_HEADER_BYTES = 16 * 1024
 HEADER_READ_TIMEOUT = 10
 MAX_CONNECTIONS = 32
 
-# command codes that no pixel byte may carry (proto::COMMAND_CODES, issue #9)
 # commands the daemon sends when it (re)connects, in this order
 INIT = ["HELLO", ("MIRROR", 0), ("ORIENTATION", 0, 320, 480), "OFF"]
+
+# command codes that no pixel byte may carry (proto::COMMAND_CODES, issue #9)
 COMMAND_CODES = {40, 41, 69, 101, 102, 103, 108, 109, 110, 121, 122, 195, 197}
 
 
@@ -317,9 +318,9 @@ def main():
         check("no pixel byte equal to a command code", fake.code_bytes == 0, fake.code_bytes)
         splash_test(binary, os.path.join(tmp, "lcd2"))
         reset_test(binary, os.path.join(tmp, "lcd3"))
-        stop_during_flush_test(binary, os.path.join(tmp, "lcd6"))
-        stop_keep_test(binary, os.path.join(tmp, "lcd4"))
-        stop_disconnected_test(binary, os.path.join(tmp, "lcd5"))
+        stop_during_flush_test(binary, os.path.join(tmp, "lcd4"))
+        stop_keep_test(binary, os.path.join(tmp, "lcd5"))
+        stop_disconnected_test(binary, os.path.join(tmp, "lcd6"))
         cli_test(binary)
     print(f"{check.failed} failure(s)")
     return 1 if check.failed else 0
@@ -622,7 +623,7 @@ def run_tests(fake, mcp_binary):
     wait_until(connected, "daemon connected")
     wait_until(lambda: request("GET", "/status")[1]["stats"]["flushes"] >= 1, "first flush")
 
-    # start: HELLO, orientation, screen off, full background frame; no brightness, screen stays off
+    # start: INIT, full background frame; no brightness, screen stays off
     ev = fake.take_events()
     check("init sequence", ev[:4] == INIT, ev[:4])
     check("no brightness while off", not any(isinstance(e, tuple) and e[0] == "BRIGHTNESS" for e in ev), ev)

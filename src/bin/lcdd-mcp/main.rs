@@ -5,11 +5,11 @@ use std::io::{self, BufRead, Read, Write};
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use client::HttpLcd;
-
 mod base64;
 mod client;
 mod mcp;
+
+use client::HttpLcd;
 
 const USAGE: &str = "\
 usage: lcdd-mcp [--daemon ADDR:PORT]
@@ -24,27 +24,32 @@ options:
 /// Longest accepted input line: a full-screen PNG in base64 fits well below this.
 const MAX_LINE: u64 = 8 * 1024 * 1024;
 
+/// What the command line asks for.
 enum Command {
     Run(SocketAddr),
     Help,
     Version,
 }
 
+/// Parses the arguments after the program name. The error is a message for the user.
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
-    let mut addr = SocketAddr::from(([127, 0, 0, 1], 8523));
+    let mut addr: Option<SocketAddr> = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--daemon" => {
                 let v = it.next().ok_or("--daemon: missing value")?;
-                addr = v.parse().map_err(|_| format!("--daemon: invalid address '{v}'"))?;
+                let parsed = v.parse().map_err(|_| format!("--daemon: invalid address '{v}'"))?;
+                if addr.replace(parsed).is_some() {
+                    return Err("--daemon: given more than once".into());
+                }
             }
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
             _ => return Err(format!("unknown argument '{a}'")),
         }
     }
-    Ok(Command::Run(addr))
+    Ok(Command::Run(addr.unwrap_or(SocketAddr::from(([127, 0, 0, 1], 8523)))))
 }
 
 fn main() -> ExitCode {
@@ -73,6 +78,7 @@ fn main() -> ExitCode {
     }
 }
 
+/// Answers the messages on stdin until EOF.
 fn run(lcd: &HttpLcd) -> io::Result<()> {
     let stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
@@ -113,10 +119,12 @@ mod tests {
         let completion = include_str!("../../../contrib/bash-completion/lcdd-mcp");
         let th = man.lines().find(|l| l.starts_with(".TH ")).expect(".TH line");
         assert!(th.contains(&format!("\"lcdd {}\"", env!("CARGO_PKG_VERSION"))), "{th}");
-        let opts: Vec<&str> = USAGE
+        let mut opts: Vec<&str> = USAGE
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
             .filter(|w| w.starts_with("--") && w.len() > 2)
             .collect();
+        opts.sort_unstable();
+        opts.dedup();
         assert!(opts.contains(&"--daemon"));
         for opt in opts {
             assert!(man.contains(&opt.replace('-', "\\-")), "{opt} not in lcdd-mcp.1");
@@ -131,6 +139,7 @@ mod tests {
         assert!(matches!(parse_args(["--help".into()]), Ok(Command::Help)));
         assert!(matches!(parse_args(["-V".into()]), Ok(Command::Version)));
         assert!(parse_args(["--daemon".into()]).is_err());
+        assert!(parse_args(["--daemon".into(), "[::1]:1".into(), "--daemon".into(), "[::1]:2".into()]).is_err());
         assert!(parse_args(["x".into()]).is_err());
     }
 }

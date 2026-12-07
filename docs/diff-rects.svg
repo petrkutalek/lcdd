@@ -43,5 +43,5 @@
   <text x="620" y="276" class="lbl">3 rects; gap split if its width &gt; C / (2·h)</text>
 
   <text x="20" y="312" class="lbl">cost(rect) = C + 2·w·h bytes; C = fixed per-command overhead in bytes (measured constant)</text>
-  <text x="20" y="332" class="lbl">merge a, b when cost(bbox(a, b)) ≤ cost(a) + cost(b); more than MAX_RECTS → single bounding box</text>
+  <text x="20" y="332" class="lbl">merge a, b when cost(bbox(a, b)) ≤ cost(a) + cost(b); more than MAX_RECTS → one per band, then one bounding box</text>
 </svg>

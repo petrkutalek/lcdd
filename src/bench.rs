@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crate::proto::{self, HEADER_LEN, Orientation, Rect};
 use crate::serial::Port;
 
+/// How a bitmap is written (see the module documentation).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Split,
@@ -34,6 +35,7 @@ struct Case {
     count: usize,
 }
 
+/// Bytes and time per operation of one case.
 struct Sample {
     bytes_per_op: f64,
     secs_per_op: f64,
@@ -110,7 +112,6 @@ fn run_case(port: &mut Port, o: Orientation, case: &Case, mode: Mode, seed: usiz
     let (dw, dh) = o.size();
     let cols = (dw / case.w) as usize;
     let rows = (dh / case.h) as usize;
-    let chunk = usize::from(dw) * 8;
 
     // two alternating colors, payloads prepared before timing
     let palette = [
@@ -124,7 +125,7 @@ fn run_case(port: &mut Port, o: Orientation, case: &Case, mode: Mode, seed: usiz
     for i in 0..case.count {
         let x = (i % cols) as u16 * case.w;
         let y = ((i / cols) % rows) as u16 * case.h;
-        let rect = Rect::new(x, y, case.w, case.h, (dw, dh)).expect("rect inside display");
+        let rect = Rect::new(x, y, case.w, case.h, (dw, dh)).expect("rectangle inside the display");
         let payload = &payloads[(i / (cols * rows)) % 2];
         let buf = match mode {
             Mode::Split => Vec::new(),
@@ -141,7 +142,7 @@ fn run_case(port: &mut Port, o: Orientation, case: &Case, mode: Mode, seed: usiz
             Mode::Split => {
                 let payload = &payloads[(i / (cols * rows)) % 2];
                 port.write_all(&rect.bitmap_header())?;
-                port.write_chunked(payload, chunk)?;
+                port.write_chunked(payload, chunk_len(dw))?;
                 bytes += HEADER_LEN + payload.len();
             }
             Mode::Combined => {
@@ -198,22 +199,31 @@ pub(crate) fn hello(port: &mut Port) -> io::Result<()> {
     Ok(())
 }
 
+/// SET_ORIENTATION, then `tcdrain()`.
 pub(crate) fn set_orientation(port: &mut Port, o: Orientation) -> io::Result<()> {
     port.write_all(&proto::set_orientation(o))?;
     port.drain()
 }
 
+/// A full frame of one color, split writes (`Mode::Split`).
 pub(crate) fn fill(port: &mut Port, o: Orientation, color: u16) -> io::Result<()> {
     let (w, h) = o.size();
-    let rect = Rect::new(0, 0, w, h, (w, h)).expect("full screen rect");
+    let rect = Rect::new(0, 0, w, h, (w, h)).expect("full-screen rectangle");
     port.write_all(&rect.bitmap_header())?;
-    port.write_chunked(&solid(color, rect.pixels()), usize::from(w) * 8)
+    port.write_chunked(&solid(color, rect.pixels()), chunk_len(w))
 }
 
+/// Payload chunk of the split mode for a display `width` pixels wide: 8 rows, as Python does.
+fn chunk_len(width: u16) -> usize {
+    usize::from(width) * 8
+}
+
+/// RGB565 payload of `pixels` pixels of one color.
 fn solid(color: u16, pixels: usize) -> Vec<u8> {
     color.to_le_bytes().repeat(pixels)
 }
 
+/// Bytes as upper-case hex, separated by spaces.
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ")
 }
