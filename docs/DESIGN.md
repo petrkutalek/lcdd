@@ -89,7 +89,7 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 4. **Python drops the alpha channel** without compositing. lcdd composites onto the current framebuffer, so transparent PNGs draw correctly.
 5. **Brightness:** Python computes `int(255 - level/100*255)` in floating point. That gives 203 for level 20, where the exact value is 204. lcdd uses exact integer arithmetic.
 6. **Orientation and throughput:** the amount of data is the same in every orientation (`w·h·2` bytes plus 6 bytes of header). Measured: 246.9 kB/s in portrait and 246.0 kB/s in landscape, no difference (§10.2).
-7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the orientation before `SCREEN_OFF` at init, and brightness only while the screen is on.
+7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the orientation before `SCREEN_OFF` at init, and brightness only while the screen is to be on. Measured later by hand (2026-12-07, §10.5): `SET_BRIGHTNESS` sent while the screen is off switches it on, backlight and content, as `SCREEN_ON` does, and a `SCREEN_OFF` after it leaves the display completely dark; `SET_ORIENTATION` alone does not switch it on. The manufacturer's description names 110 "wake / backlight" and 109 "wake". When the screen goes on together with a brightness command, lcdd therefore sends only `SET_BRIGHTNESS`; `SCREEN_ON` is sent only when the level is unchanged.
 8. **Unused commands.** The Python code also defines CLEAR (white, portrait only), TO_BLACK (untested) and SET_MIRROR. DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used. RESET is sent only on `POST /reset` (§4.7).
 9. **Lost bytes turn pixel data into commands** ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). Under sustained load the firmware loses bytes that USB has delivered and acknowledged; usbmon shows a correct stream from the host. The pixel counter of a bitmap then runs into the following bytes, and the firmware parses later pixel data as 6-byte commands, with the command code in byte 5 of each group. A captured case: one byte lost before a rectangle of color `0x776E` (bytes `6E 77`) gave `SET_BRIGHTNESS` with values 278 and 477, and the display became much brighter. The protocol has no acknowledgement, so the loss cannot be detected. lcdd therefore sends no pixel byte equal to a command code (`proto::COMMAND_CODES`: the codes of §3.2, those of item 8, `DISPLAY_PIXELS`, `SET_MIRROR` (122) and the unnamed codes 40 and 41 of the Python implementation). In the high byte (`rrrrrggg`) red moves one step down, or up where that is not safe; in the low byte (`gggbbbbb`) blue moves at most two steps; green never changes (`proto::wire_pixel`). About 10 % of the RGB565 colors change (6 487 of 65 536); the desired FB, the panel FB and `GET /framebuffer` keep the exact values. On the display a changed color takes the color of a neighboring step: in a ramp two or three neighboring steps merge. Which steps merge depends on the other channel bits; with green 43 and red 0, blue steps 4–6 and 11–13 merge into one band each. Of the test patterns, `03_ramps` loses red step 5 (equal to step 4), and a few grays in `03_ramps`, `05_gamma` and `06_levels` move by one step; `17_command_codes` shows the effect (HW-TESTING §8.9, §8.14). A shifted bitmap can still be drawn wrong until its area changes again; header bytes are not changed, and firmware commands not listed in the Python implementation are not covered.
 
@@ -108,7 +108,7 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 
 1. Wait on a `Condvar` until there is work: a new `write_gen`, a refresh, an invalid panel FB (after a (re)connect), or a power or brightness state that differs from what was last sent. While idle, check the port for hang-up once per second.
 2. Under the lock: note `write_gen`, the power state and the brightness, diff the desired FB against the panel FB, copy the pixels of the resulting rectangles (§5), unlock. The diff covers the whole screen (153 600 `u16` comparisons), so no dirty-region bookkeeping is needed. If the panel FB is invalid, every pixel counts as changed.
-3. Without the lock, send the flush in the order of §4.4: `SCREEN_OFF` if needed, the rectangles (pixel bytes that equal a command code replaced, §3.3 item 9), `tcdrain()`, `SCREEN_ON` and brightness if needed, `tcdrain()`. Bitmaps are sent whatever the power state; the panel keeps pixels sent while it is off. HTTP handlers are never blocked for the duration of a serial transfer.
+3. Without the lock, send the flush in the order of §4.4: `SCREEN_OFF` if needed, the rectangles (pixel bytes that equal a command code replaced, §3.3 item 9), `tcdrain()`, the switch-on and brightness if needed (`SET_BRIGHTNESS` alone when the level is new, §3.3 item 7), `tcdrain()`. Bitmaps are sent whatever the power state; the panel keeps pixels sent while it is off. HTTP handlers are never blocked for the duration of a serial transfer.
 4. Update the panel FB, set `flushed_gen` to the noted `write_gen`, update the statistics and publish the flush in the flush log: a `tokio::sync::watch` channel holding the latest flushed generation and the reports of the last 16 flushes, each with the range of generations it carried. HTTP handlers waiting for a generation wake up and take the report of the flush that carried their change (§6.1). A write error instead marks the port as disconnected (§4.3).
 
 The worker sleeps on a `Condvar` because it is a std thread; the HTTP side never blocks on it. It only takes the `Mutex` for short updates of the desired FB and notifies the `Condvar`.
@@ -119,7 +119,7 @@ The REST handlers do not touch the framebuffers directly. They call a small serv
 
 - **Coalescing.** When clients write faster than the port can transfer, intermediate states are skipped and only the latest content is sent.
 - **Diff after quantization.** Changes that disappear in RGB565, such as JPEG noise in the low bits, are not sent.
-- **Recovery.** Two things count as a disconnect: a write error, and a hang-up on the descriptor. The hang-up is checked with `poll()` every second while idle, without sending anything to the device. A disconnect marks the panel FB as invalid. The worker then tries to reopen the same device path once per second. After it succeeds it sends HELLO, the orientation and `SCREEN_OFF`, then runs a normal flush: a full redraw from the desired FB, and `SCREEN_ON` followed by the brightness if the power state is on. Clients can keep posting images while the device is disconnected; with `wait=1` they get `503` after the timeout.
+- **Recovery.** Two things count as a disconnect: a write error, and a hang-up on the descriptor. The hang-up is checked with `poll()` every second while idle, without sending anything to the device. A disconnect marks the panel FB as invalid. The worker then tries to reopen the same device path once per second. After it succeeds it sends HELLO, the orientation and `SCREEN_OFF`, then runs a normal flush: a full redraw from the desired FB, and `SET_BRIGHTNESS` if the power state is on; after a reconnect the level is unknown, so this command switches the screen on and no `SCREEN_ON` is sent. Clients can keep posting images while the device is disconnected; with `wait=1` they get `503` after the timeout.
 - **Start.** The desired FB is filled with `--background`. The panel FB starts invalid, so the first flush sends a full frame. Power handling is in §4.4.
 
 ### 4.4 Power states
@@ -143,12 +143,12 @@ Further rules:
 
 1. `SCREEN_OFF`, if the screen should be off and is not.
 2. All rectangles, then `tcdrain()`.
-3. `SCREEN_ON`, if the screen should be on and is not.
-4. Brightness, if the screen is on and the level changed or is unknown (after a reconnect), then `tcdrain()`.
+3. `SET_BRIGHTNESS`, if the screen should be on and the level changed or is unknown (after a reconnect); it also switches the screen on (§3.3 item 7).
+4. `SCREEN_ON`, if the screen should be on, is not, and no `SET_BRIGHTNESS` was sent in step 3. Then `tcdrain()`.
 
 A newly visible screen therefore always shows a complete frame. This covers the first image, `POST /power` and the redraw after a reconnect.
 
-While the screen is off, only bitmaps follow `SCREEN_OFF` (§3.3). `POST /brightness` while off stores the level and returns at once; the level is sent right after the next `SCREEN_ON`. The two commands (12 B) are sent within about 0.25 ms of each other.
+While the screen is off, only bitmaps follow `SCREEN_OFF` (§3.3). `POST /brightness` while off stores the level and returns at once; the level is sent at the next switch-on, and that `SET_BRIGHTNESS` is what switches the screen on.
 
 The probe also showed that brightness 0 % is fully dark, so it looks the same as off. The fallbacks considered before the probe (switching on at brightness 0 and then drawing, or switching on and then drawing) are not needed.
 
@@ -156,7 +156,7 @@ The probe also showed that brightness 0 % is fully dark, so it looks the same as
 
 ### 4.5 Splash screen
 
-`assets/splash.svg` is the source; `assets/splash.png` (exactly 320×480, 12 kB) is embedded in the binary with `include_bytes!` (`constants::SPLASH_PNG`). It goes through the normal image path (decoder, desired FB, diff), so the worker draws it while the screen is off and then sends `SCREEN_ON`. The display shows no white or black phase between INIT and the splash. A full frame takes about 1.25 s.
+`assets/splash.svg` is the source; `assets/splash.png` (exactly 320×480, 12 kB) is embedded in the binary with `include_bytes!` (`constants::SPLASH_PNG`). It goes through the normal image path (decoder, desired FB, diff), so the worker draws it while the screen is off and then switches the screen on with `SET_BRIGHTNESS`. The display shows no white or black phase between INIT and the splash. A full frame takes about 1.25 s.
 
 The splash stays in the desired FB until a client draws over it, so it is also redrawn after a reconnect. A unit test checks that the PNG decodes to the display size; a wrong size would otherwise stop the daemon at start with an error.
 
@@ -549,6 +549,14 @@ Fix: orientation before `SCREEN_OFF` in INIT; brightness only while the screen i
 | `POST /power on` | `SCREEN_ON`, `SET_BRIGHTNESS` (if changed) |
 
 The end-to-end test checks these sequences. Verified on the hardware (HW-TESTING §8.8, 2026-12-05): the backlight stays dark after start, after `POST /power off` and after a brightness change while off.
+
+Separated later (2026-12-07, daemon stopped, commands written by hand, in the dark): after `SCREEN_ON`, `SET_BRIGHTNESS` and `SCREEN_OFF` the display was dark; `SET_BRIGHTNESS` alone then switched the screen on with the content clearly visible, and a `SCREEN_OFF` after it left the display completely dark. After the same dark state, `SET_ORIENTATION` alone left the display dark. Row 1 showed a black screen because the frame drawn there was the black background. Which part of the row 2 sequence left the backlight lit was not determined. Since then a switch-on that comes with a brightness command sends `SET_BRIGHTNESS` alone (§3.3 item 7):
+
+| Event | Sent |
+|---|---|
+| first image | bitmap, `SET_BRIGHTNESS` |
+| `POST /power on` after a brightness change | `SET_BRIGHTNESS` |
+| `POST /power on`, level unchanged | `SCREEN_ON` |
 
 ### 10.6 Service in the systemd sandbox (2026-12-05)
 

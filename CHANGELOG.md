@@ -2,6 +2,10 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
+## Unreleased
+
+- When the screen is switched on together with a brightness command (first image, power on after a brightness change, redraw after a reconnect or reset), the daemon sends only `SET_BRIGHTNESS`, which switches the screen on as well; `SCREEN_ON` is sent only when the level is unchanged. Measured by hand: brightness sent while the screen is off switches it on with the content visible, and a later `SCREEN_OFF` leaves it completely dark. A full redraw with the screen on reports 307 212 B instead of 307 218 B.
+
 ## 2.1.0 – 2026-12-06
 
 Features and fixes since 2.0.0, and a pre-release cleanup of code and documentation that changes no behavior of the daemon or the MCP bridge.
