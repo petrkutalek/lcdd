@@ -7,6 +7,7 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 - The default of `--initial-power` is `splash` (was `first-image`): after start the daemon shows the built-in splash screen. `--initial-power first-image` keeps the previous behavior.
 - At connect, reconnect and after `POST /reset` the daemon sends `SET_MIRROR` with mode 0 (normal) between HELLO and the orientation, as the vendor's Studio does at every start, so a mirror mode left on the module by another program does not show lcdd's content mirrored. The end-to-end simulator decodes `SET_MIRROR`.
 - Documentation: `docs/DESIGN.md` §3.4 compares the protocol with the vendor's description (TurzxOpenSource `docs/serial-protocol.md`) and its Windows implementation, and lists the open points: command code 255 is not avoided in pixel data, and whether the device answers it is not known.
+- `lcdd-mcp` refuses `--daemon` given more than once (exit status 2), as `lcdd` refuses repeated options. Before, the last value was used.
 - The modules of `lcdd-mcp` (`mcp`, `client`, `base64`) moved from the library to `src/bin/lcdd-mcp/`, so the daemon no longer compiles them.
 - Code and documentation cleanup without a change in behavior: uniform doc comments and references to the documentation, one helper for the 16-byte commands, `docs/DESIGN.md` §6 refers to `docs/API.md` instead of repeating it, the README refers to `contrib/lcdd.service` instead of copying it, corrected diagrams (`architecture.svg`: order of the commands in a flush; `diff-rects.svg`: the rectangle cap).
 

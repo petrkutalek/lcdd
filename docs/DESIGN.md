@@ -646,6 +646,7 @@ Error placement follows the specification: errors in tool arguments (missing or 
 lcdd-mcp [--daemon ADDR:PORT]      (default 127.0.0.1:8523; also --help, --version)
 ```
 
+- Refuses unknown arguments and a repeated `--daemon` with exit code 2, like `lcdd` (§7).
 - Reads newline-delimited JSON-RPC messages from stdin and writes one response per line to stdout. Empty lines are skipped; a line longer than 8 MiB ends the process with an error.
 - Logs only to stderr, because stdout carries the protocol.
 - Ends with exit code 0 when stdin is closed.

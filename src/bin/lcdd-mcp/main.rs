@@ -33,20 +33,23 @@ enum Command {
 
 /// Parses the arguments after the program name. The error is a message for the user.
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
-    let mut addr = SocketAddr::from(([127, 0, 0, 1], 8523));
+    let mut addr: Option<SocketAddr> = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--daemon" => {
                 let v = it.next().ok_or("--daemon: missing value")?;
-                addr = v.parse().map_err(|_| format!("--daemon: invalid address '{v}'"))?;
+                let parsed = v.parse().map_err(|_| format!("--daemon: invalid address '{v}'"))?;
+                if addr.replace(parsed).is_some() {
+                    return Err("--daemon: given more than once".into());
+                }
             }
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
             _ => return Err(format!("unknown argument '{a}'")),
         }
     }
-    Ok(Command::Run(addr))
+    Ok(Command::Run(addr.unwrap_or(SocketAddr::from(([127, 0, 0, 1], 8523)))))
 }
 
 fn main() -> ExitCode {
@@ -136,6 +139,7 @@ mod tests {
         assert!(matches!(parse_args(["--help".into()]), Ok(Command::Help)));
         assert!(matches!(parse_args(["-V".into()]), Ok(Command::Version)));
         assert!(parse_args(["--daemon".into()]).is_err());
+        assert!(parse_args(["--daemon".into(), "[::1]:1".into(), "--daemon".into(), "[::1]:2".into()]).is_err());
         assert!(parse_args(["x".into()]).is_err());
     }
 }
