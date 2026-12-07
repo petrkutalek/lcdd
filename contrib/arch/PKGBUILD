@@ -15,6 +15,9 @@ makedepends=('cargo' 'git')
 optdepends=('bash-completion: completion of options and device paths')
 # Cargo.toml strips the release binaries, so a debug package would be empty
 options=('!debug')
+# the unit holds the device path and the subnet, so it is edited in place: pacman keeps
+# a modified copy on upgrade and writes the new one as lcdd.service.pacnew
+backup=('etc/systemd/system/lcdd.service')
 install=lcdd.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('10df1ffbe605a200367dcf534fe10967b6b24ee6b9c88c9623e0ddc7b41f2e7c')
@@ -53,7 +56,7 @@ package() {
   install -Dm0644 contrib/man/lcdd-mcp.1 "$pkgdir/usr/share/man/man1/lcdd-mcp.1"
   install -Dm0644 -t "$pkgdir/usr/share/bash-completion/completions" \
     contrib/bash-completion/lcdd contrib/bash-completion/lcdd-mcp
-  install -Dm0644 contrib/lcdd.service "$pkgdir/usr/lib/systemd/system/lcdd.service"
+  install -Dm0644 contrib/lcdd.service "$pkgdir/etc/systemd/system/lcdd.service"
   install -Dm0644 -t "$pkgdir/usr/share/doc/$pkgname" README.md CHANGELOG.md docs/API.md
   install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
