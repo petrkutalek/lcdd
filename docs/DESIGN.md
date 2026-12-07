@@ -578,7 +578,7 @@ Switching on changed on 2026-12-07 (§3.3 item 7): `SET_BRIGHTNESS` alone switch
 | `POST /brightness` while off | nothing (stored) |
 | `POST /power on` | `SET_BRIGHTNESS`, also with an unchanged level |
 
-These sequences with the daemon are still to be checked on the hardware (HW-TESTING §8.8). The end-to-end test checks these sequences. INIT now also sends `SET_MIRROR` (normal) between HELLO and `SET_ORIENTATION` (§4.4). Verified on the hardware (HW-TESTING §8.8, 2026-12-05): the backlight stays dark after start, after `POST /power off` and after a brightness change while off.
+Checked with the daemon on the hardware (HW-TESTING §8.8, 2026-12-07): switching on with `SET_BRIGHTNESS` alone and off again with an unchanged level (step 6) ends completely dark. The end-to-end test checks these sequences. INIT now also sends `SET_MIRROR` (normal) between HELLO and `SET_ORIENTATION` (§4.4). Verified on the hardware (HW-TESTING §8.8, 2026-12-05): the backlight stays dark after start, after `POST /power off` and after a brightness change while off.
 
 ### 10.6 Service in the systemd sandbox (2026-12-05)
 
