@@ -111,6 +111,7 @@ impl Rect {
     }
 }
 
+/// The 6-byte command header: four 10-bit coordinates, then the command code.
 fn header(code: u8, x: u16, y: u16, ex: u16, ey: u16) -> [u8; HEADER_LEN] {
     debug_assert!(x <= COORD_MAX && y <= COORD_MAX && ex <= COORD_MAX && ey <= COORD_MAX);
     [

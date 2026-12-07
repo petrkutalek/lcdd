@@ -90,6 +90,7 @@ pub const fn expand(p: u16) -> (u8, u8, u8) {
     ((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2))
 }
 
+/// `dst` with the straight-alpha color (`r`, `g`, `b`, `a`) composited over it.
 fn blend(dst: u16, r: u8, g: u8, b: u8, a: u8) -> u16 {
     match a {
         255 => rgb565(r, g, b),

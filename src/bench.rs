@@ -62,6 +62,7 @@ pub fn run(device: &Path, brightness: u8) -> io::Result<()> {
     Ok(())
 }
 
+/// Measures every case in both write modes in orientation `o` and prints the results.
 fn bench_orientation(port: &mut Port, o: Orientation) -> io::Result<()> {
     let (dw, dh) = o.size();
     set_orientation(port, o)?;
@@ -110,8 +111,8 @@ fn bench_orientation(port: &mut Port, o: Orientation) -> io::Result<()> {
 /// Sends `case.count` bitmaps and returns (elapsed incl. final drain, bytes written).
 fn run_case(port: &mut Port, o: Orientation, case: &Case, mode: Mode, seed: usize) -> io::Result<(Duration, usize)> {
     let (dw, dh) = o.size();
-    let cols = (dw / case.w) as usize;
-    let rows = (dh / case.h) as usize;
+    let cols = usize::from(dw / case.w);
+    let rows = usize::from(dh / case.h);
 
     // two alternating colors, payloads prepared before timing
     let palette = [

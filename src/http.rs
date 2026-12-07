@@ -38,18 +38,21 @@ type Reply = Response<Full<Bytes>>;
 /// Pause after a failed accept() (e.g. out of file descriptors), so the loop does not spin.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
+/// Body of `POST /power`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PowerBody {
     on: bool,
 }
 
+/// Body of `POST /brightness`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrightnessBody {
     level: u8,
 }
 
+/// Body of `POST /fill`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FillBody {
@@ -145,6 +148,7 @@ where
     Ok(reply)
 }
 
+/// Answers one request; an error of any check becomes its reply.
 async fn route<B>(service: Arc<Service>, rq: Request<B>) -> Reply
 where
     B: Body<Data = Bytes> + Send + 'static,
@@ -328,6 +332,7 @@ impl<'a> Query<'a> {
     }
 }
 
+/// Response with `body` of the media type `content_type`.
 fn reply(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) -> Reply {
     let mut r = Response::new(Full::new(body.into()));
     *r.status_mut() = status;
@@ -335,15 +340,18 @@ fn reply(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>)
     r
 }
 
+/// Response with `v` as JSON.
 fn json<T: Serialize>(status: StatusCode, v: &T) -> Reply {
     // serializing our own plain structs cannot fail
     reply(status, "application/json", serde_json::to_vec(v).expect("JSON serialization"))
 }
 
+/// Error response: `{"error": msg}`.
 fn error(status: StatusCode, msg: &str) -> Reply {
     json(status, &serde_json::json!({ "error": msg }))
 }
 
+/// Error response with status 400.
 fn bad_request(msg: String) -> Reply {
     error(StatusCode::BAD_REQUEST, &msg)
 }
