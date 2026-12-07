@@ -4,7 +4,7 @@
 # pkgver() sets pkgver to that release; makepkg writes it back into this file.
 
 pkgname=lcdd
-pkgver=2.1.0
+pkgver=2.1.1
 pkgrel=1
 pkgdesc='HTTP daemon and MCP bridge for 3.5" USB LCD modules (Turing Smart Screen rev. A)'
 arch=('x86_64')
