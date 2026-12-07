@@ -18,6 +18,8 @@ is an MCP (Model Context Protocol) server for the display driven by
 It reads newline-delimited JSON-RPC 2.0 messages from standard input, writes one
 response per line to standard output and forwards each tool call to the REST
 API of the daemon.
+All configuration comes from the command line; it reads no configuration file
+and no environment variables.
 Log messages go to standard error.
 .PP
 An MCP client (Claude, GitHub Copilot or an in-house client) starts it as a

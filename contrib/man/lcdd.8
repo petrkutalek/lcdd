@@ -5,7 +5,7 @@ lcdd \- HTTP daemon for 3.5\(dq USB LCD modules (UsbMonitor rev.\& A)
 .SH SYNOPSIS
 .SY lcdd
 .OP \-\-listen addr:port
-.OP \-\-brightness 0..100
+.OP \-\-brightness level
 .OP \-\-background RRGGBB
 .OP \-\-initial\-power mode
 .OP \-\-on\-exit mode
@@ -13,12 +13,12 @@ lcdd \- HTTP daemon for 3.5\(dq USB LCD modules (UsbMonitor rev.\& A)
 .YS
 .SY lcdd
 .B bench
-.OP \-\-brightness 0..100
+.OP \-\-brightness level
 .I device
 .YS
 .SY lcdd
 .B probe
-.OP \-\-brightness 0..100
+.OP \-\-brightness level
 .I device
 .YS
 .SY lcdd
@@ -152,7 +152,11 @@ Every option may be given at most once.
 The hardware tools are available only in builds with the cargo feature
 .BR hw\-tests .
 In other builds they exit with status 2.
-They accept only
+Apart from
+.B \-\-help
+and
+.BR \-\-version ,
+they accept only
 .B \-\-brightness
 (default 50) and
 .IR device .
