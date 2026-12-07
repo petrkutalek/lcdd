@@ -102,10 +102,10 @@ They complete the options and their fixed values (`--initial-power` modes, `--br
 [contrib/arch/PKGBUILD](contrib/arch/PKGBUILD) builds an x86_64 package from the source archive of a release tag with `makepkg`. It runs the unit tests and installs the binaries to `/usr/bin`, the man pages, the bash completions, the unit file and the license. In the packaged unit the binary path is `/usr/bin/lcdd` and the group is `uucp`; the device path still has to be set (see [Install the unit](#install-the-unit)), with `systemctl edit --full lcdd.service` instead of copying the file to `/etc/systemd/system/`.
 
 ```bash
-cd contrib/arch && makepkg -si
+cd contrib/arch && make install
 ```
 
-For another release, set `pkgver` and run `updpkgsums` (package `pacman-contrib`).
+[contrib/arch/Makefile](contrib/arch/Makefile) wraps the commands: `make` builds the package, `make install` builds and installs it, `make srcinfo` writes `.SRCINFO` for the AUR, `make lint` runs `namcap`, `make clean` and `make distclean` remove the build output. For another release, set `pkgver` and run `make sums` (`updpkgsums` from the package `pacman-contrib`).
 
 ## Usage
 
