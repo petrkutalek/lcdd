@@ -18,7 +18,8 @@ info:
     - image bodies at most 2 MiB, JSON bodies at most 4 KiB (413, sent as soon as
       the announced Content-Length is too large; the connection is then closed);
     - request line and headers at most 16 KiB (431, no body);
-    - errors are returned as {"error": "..."}.
+    - errors are returned as {"error": "..."}; an internal error gives 500 and
+      the daemon keeps serving.
 
     Connections (HTTP/1.1 keep-alive): a connection stays open for further
     requests and is closed without a response 10 s after the last response if no

@@ -213,7 +213,7 @@ Response: draw result, `200` or `202`.
 
 ### 3.8 `POST /reset`
 
-Sends the RESET command. The device restarts, disconnects from USB and enumerates again, which takes a few seconds. The daemon reopens it, initializes it and redraws the whole content with the current power state and brightness, as after an unplug. No body. Use it when the panel shows wrong content that `/refresh` does not fix, or after a system resume (see the README). Some modules ignore drawing after a reset until they are replugged (DESIGN §4.7), so do not send it routinely.
+Sends the RESET command. The device restarts, disconnects from USB and enumerates again, which takes a few seconds. The daemon reopens it, initializes it and redraws the whole content with the current power state and brightness, as after an unplug. No body. Use it when the panel shows wrong content that `/refresh` does not fix, or after a system resume (sleep hook in the [README](../README.md#after-a-system-resume)). Some modules ignore drawing after a reset until they are replugged ([DESIGN.md §4.7](DESIGN.md#47-reset)), so do not send it routinely.
 
 Query parameter: `wait` (optional, `0` or `1`, default `1`). With `wait=1` the response comes after the redraw, at most after 15 s (else `503`). If the device is not connected, nothing is sent: the next connect initializes it anyway.
 
@@ -247,6 +247,7 @@ With `wait=0`, rapid updates of the same area are merged: only the latest conten
 | `415` | wrong `Content-Type`, or the image is neither PNG nor JPEG | – |
 | `422` | image cannot be decoded, or its size is not `w`×`h` | render the image at exactly `w`×`h` |
 | `431` | request line and headers larger than 16 KiB (no JSON body) | send fewer or shorter headers |
+| `500` | internal error in the daemon; it keeps serving | report it with the daemon log |
 | `503` | the change is stored but could not be sent within 5 s (`/reset`: 15 s; device unplugged or busy) | retry later or check `GET /status` (`connected`); the change is drawn after reconnect anyway |
 
 ## 5. Client guidelines
@@ -293,6 +294,7 @@ Python (standard library only for HTTP; Pillow to render text; run with `uv run 
 # dependencies = ["pillow"]
 # ///
 """Shows the current time in a 320x60 field at the top of the display."""
+import contextlib
 import http.client
 import io
 import json
@@ -305,13 +307,10 @@ HOST, PORT = "127.0.0.1", 8523
 
 def call(method, path, body=b"", content_type=None):
     headers = {"Content-Type": content_type} if content_type else {}
-    conn = http.client.HTTPConnection(HOST, PORT, timeout=10)
-    try:
+    with contextlib.closing(http.client.HTTPConnection(HOST, PORT, timeout=10)) as conn:
         conn.request(method, path, body=body, headers=headers)
         resp = conn.getresponse()
         data = resp.read()
-    finally:
-        conn.close()
     if resp.status not in (200, 202):
         raise RuntimeError(f"{method} {path}: HTTP {resp.status}: {data.decode(errors='replace')}")
     return json.loads(data) if resp.getheader("Content-Type") == "application/json" else data

@@ -11,9 +11,12 @@ use serde_json::{Value, json};
 use crate::mcp::Lcd;
 use lcdd::service::{DrawResult, Error, Status, sniff};
 
+/// Time to open the TCP connection to the daemon.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Longer than the daemon's wait timeout (5 s) plus a full-frame transfer.
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Largest accepted response (a 320x480 PNG screenshot is below 1 MiB).
 const MAX_RESPONSE: u64 = 16 * 1024 * 1024;
 
@@ -27,6 +30,8 @@ impl HttpLcd {
         HttpLcd { addr }
     }
 
+    /// Sends one request and returns the body of a 200 or 202 response; any other status
+    /// becomes the matching `Error`.
     fn request(&self, method: &str, path: &str, content_type: Option<&str>, body: &[u8]) -> Result<Vec<u8>, Error> {
         let unavailable = |e: std::io::Error| Error::Unavailable(format!("{}: {e}", self.addr));
         let mut s = TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT).map_err(unavailable)?;
@@ -77,6 +82,7 @@ fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
     serde_json::from_slice(body).map_err(|e| Error::Unavailable(format!("unexpected response: {e}")))
 }
 
+/// Value of the `wait` query parameter.
 fn wait_q(wait: bool) -> &'static str {
     if wait { "1" } else { "0" }
 }
@@ -147,6 +153,7 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
     }
 }
 
+/// Body of a chunked response; trailers are ignored.
 fn dechunk(mut data: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     loop {

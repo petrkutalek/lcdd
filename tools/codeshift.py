@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # ///
 """Generates assets/testpat_rgb565/17_command_codes_320x480.png, the test pattern for
-the pixel byte replacement (DESIGN §3.3 item 9, HW-TESTING §8.14).
+the pixel byte replacement (docs/DESIGN.md §3.3 item 9, docs/HW-TESTING.md §8.14).
 
 lcdd sends no pixel byte equal to a device command code: red moves one step or blue
 up to two steps (proto::wire_pixel). The pattern holds four ramps of 32 bands; a white

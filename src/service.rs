@@ -5,6 +5,7 @@
 //! Operations that wait for the device are async: a waiting request holds no thread.
 //! CPU-bound work (image decoding, PNG encoding) runs on the runtime's blocking threads.
 
+use std::fmt;
 use std::io::Cursor;
 use std::panic;
 use std::sync::Arc;
@@ -35,8 +36,8 @@ pub enum Error {
     Unavailable(String),
 }
 
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::BadRequest(m) | Error::UnsupportedMedia(m) | Error::Unprocessable(m) => f.write_str(m),
             Error::Timeout => f.write_str("stored, but not flushed to the device in time (disconnected or busy)"),
@@ -99,20 +100,21 @@ impl Service {
         }
     }
 
-    /// Waits until the command has been sent to the device.
+    /// Switches the screen on or off; returns once the command has been sent to the device.
     pub async fn set_power(&self, on: bool) -> Result<Status, Error> {
         let generation = self.change(|st| st.power = if on { Power::On } else { Power::Off });
-        self.wait_for(generation).await?;
+        self.wait_for(generation, WAIT_TIMEOUT).await?;
         Ok(self.status())
     }
 
-    /// Waits until the command has been sent to the device.
+    /// Sets the brightness (0..=100); returns once the command has been sent to the device.
+    /// While the screen is off, the level is only stored and is sent after SCREEN_ON.
     pub async fn set_brightness(&self, level: u8) -> Result<Status, Error> {
         if level > 100 {
             return Err(Error::BadRequest(format!("brightness must be 0..100, got {level}")));
         }
         let generation = self.change(|st| st.brightness = level);
-        self.wait_for(generation).await?;
+        self.wait_for(generation, WAIT_TIMEOUT).await?;
         Ok(self.status())
     }
 
@@ -127,9 +129,10 @@ impl Service {
             st.desired.blend_rgba(rect, &rgba);
             first_content(&mut st.power);
         });
-        self.finish(generation, wait).await
+        self.finish(generation, wait, WAIT_TIMEOUT).await
     }
 
+    /// Fills the rectangle of `w` x `h` pixels at (`x`, `y`) with one color.
     pub async fn fill_rect(
         &self,
         x: u16,
@@ -144,13 +147,13 @@ impl Service {
             st.desired.fill_rect(rect, rgb565(rgb.0, rgb.1, rgb.2));
             first_content(&mut st.power);
         });
-        self.finish(generation, wait).await
+        self.finish(generation, wait, WAIT_TIMEOUT).await
     }
 
-    /// Resend the whole framebuffer.
+    /// Sends the whole framebuffer to the device again.
     pub async fn refresh(&self, wait: bool) -> Result<DrawResult, Error> {
         let generation = self.change(|st| st.refresh = true);
-        self.finish(generation, wait).await
+        self.finish(generation, wait, WAIT_TIMEOUT).await
     }
 
     /// Restarts the device (RESET). It leaves USB and enumerates again; the worker reopens
@@ -159,11 +162,7 @@ impl Service {
     /// While the device is disconnected nothing is sent: the next connect re-initializes it.
     pub async fn reset(&self, wait: bool) -> Result<DrawResult, Error> {
         let generation = self.change(|st| st.reset = true);
-        if !wait {
-            return Ok(DrawResult { flushed: false, flush: None });
-        }
-        let report = self.wait_within(generation, RESET_WAIT_TIMEOUT).await?;
-        Ok(DrawResult { flushed: true, flush: Some(report) })
+        self.finish(generation, wait, RESET_WAIT_TIMEOUT).await
     }
 
     /// The desired framebuffer as PNG.
@@ -183,21 +182,19 @@ impl Service {
         generation
     }
 
-    async fn finish(&self, generation: u64, wait: bool) -> Result<DrawResult, Error> {
+    /// Result of a drawing operation: with `wait`, after the change `generation` has been
+    /// flushed (at most `timeout`), otherwise at once.
+    async fn finish(&self, generation: u64, wait: bool, timeout: Duration) -> Result<DrawResult, Error> {
         if !wait {
             return Ok(DrawResult { flushed: false, flush: None });
         }
-        let report = self.wait_for(generation).await?;
+        let report = self.wait_for(generation, timeout).await?;
         Ok(DrawResult { flushed: true, flush: Some(report) })
     }
 
-    /// Waits until the change `generation` has been handed to the device and returns the
-    /// report of the flush that carried it.
-    async fn wait_for(&self, generation: u64) -> Result<FlushReport, Error> {
-        self.wait_within(generation, WAIT_TIMEOUT).await
-    }
-
-    async fn wait_within(&self, generation: u64, timeout: Duration) -> Result<FlushReport, Error> {
+    /// Waits up to `timeout` until the change `generation` has been handed to the device and
+    /// returns the report of the flush that carried it.
+    async fn wait_for(&self, generation: u64, timeout: Duration) -> Result<FlushReport, Error> {
         let mut flushes = self.shared.subscribe_flushes();
         let waited = tokio::time::timeout(timeout, flushes.wait_for(|log| log.generation() >= generation)).await;
         match waited {
@@ -216,12 +213,14 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     }
 }
 
+/// The first drawing request ends `Power::OffUntilImage`.
 fn first_content(power: &mut Power) {
     if *power == Power::OffUntilImage {
         *power = Power::On;
     }
 }
 
+/// The rectangle, if it is not empty and lies on the display.
 fn check_rect(x: u16, y: u16, w: u16, h: u16) -> Result<Rect, Error> {
     Rect::new(x, y, w, h, DISPLAY).ok_or_else(|| {
         Error::BadRequest(format!(

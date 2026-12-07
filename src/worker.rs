@@ -1,6 +1,7 @@
 //! Shared display state and the serial worker, the only thread that touches the port.
 
 use std::collections::VecDeque;
+use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process;
@@ -310,7 +311,7 @@ impl Worker {
                 }
                 self.panel_valid = true;
                 let report = FlushReport { rects: pieces.len(), bytes, ms: round_ms(t0.elapsed()) };
-                let mut st = self.shared.lock();
+                let mut st = shared.lock();
                 let previous = st.flushed_gen;
                 st.flushed_gen = previous.max(generation);
                 st.stats.flushes += 1;
@@ -320,7 +321,7 @@ impl Worker {
                 drop(st);
                 // a flush without new changes (e.g. the redraw after a reconnect) completes no request
                 if generation > previous {
-                    self.shared.publish_flush(previous, generation, report);
+                    shared.publish_flush(previous, generation, report);
                 }
             }
             Err(e) => self.disconnect(&format!("write failed: {e}")),
@@ -329,8 +330,8 @@ impl Worker {
     }
 
     /// Final step: SCREEN_OFF if asked for and the screen is on, then close the port.
-    /// Nothing is sent after SCREEN_OFF, so the backlight goes off as well (§10.5 of
-    /// docs/DESIGN.md: brightness is only ever sent while the screen is on).
+    /// Nothing is sent after SCREEN_OFF, and brightness is only ever sent while the screen
+    /// is on, so the backlight goes off as well (docs/DESIGN.md §10.5).
     fn stop(&mut self, screen_off: bool) {
         if let Some(port) = self.port.as_mut()
             && screen_off
@@ -398,7 +399,7 @@ impl Worker {
     /// on again, and a later SCREEN_OFF leaves the backlight lit until SET_BRIGHTNESS has been
     /// sent with the screen on (docs/DESIGN.md §3.3). A brightness change made while off is
     /// kept and sent right after SCREEN_ON.
-    fn send(&mut self, want_on: bool, brightness: u8, pieces: &[(Rect, Vec<u16>)]) -> std::io::Result<(u64, usize)> {
+    fn send(&mut self, want_on: bool, brightness: u8, pieces: &[(Rect, Vec<u16>)]) -> io::Result<(u64, usize)> {
         let port = self.port.as_mut().expect("connected");
         let mut commands = 0;
         let mut bytes = 0;
@@ -493,9 +494,9 @@ impl Worker {
     }
 }
 
-/// HELLO, mirror off, orientation, screen off (hides the white power-up screen).
+/// HELLO, mirror normal, orientation, screen off (hides the white power-up screen).
 /// SCREEN_OFF comes last: other commands sent after it switch the backlight on again.
-fn init(port: &mut Port) -> std::io::Result<Option<&'static str>> {
+fn init(port: &mut Port) -> io::Result<Option<&'static str>> {
     port.write_all(&proto::hello())?;
     let mut reply = [0u8; HEADER_LEN];
     let n = port.read_timeout(&mut reply)?;
@@ -549,6 +550,18 @@ mod tests {
     }
 
     #[test]
+    fn flush_log_is_bounded() {
+        let mut log = FlushLog::default();
+        for g in 0..(FLUSH_HISTORY as u64 + 10) {
+            log.record(g, g + 1, report(g as usize + 1));
+        }
+        assert_eq!(log.recent.len(), FLUSH_HISTORY);
+        // evicted: the oldest remembered flush is reported
+        assert_eq!(log.report_for(1).rects, 11);
+        assert_eq!(log.report_for(FLUSH_HISTORY as u64 + 10).rects, FLUSH_HISTORY + 10);
+    }
+
+    #[test]
     fn stop_without_device_returns_at_once() {
         let shared = Arc::new(Shared::new(State::new(Framebuffer::new(DISPLAY.0, DISPLAY.1, 0), Power::On, 50)));
         let worker = spawn(Arc::clone(&shared), PathBuf::from("/nonexistent/lcdd-test"));
@@ -561,17 +574,5 @@ mod tests {
         worker.join().expect("worker thread ends");
         // a second stop finds the worker stopped
         assert!(shared.stop(true, Duration::ZERO));
-    }
-
-    #[test]
-    fn flush_log_is_bounded() {
-        let mut log = FlushLog::default();
-        for g in 0..(FLUSH_HISTORY as u64 + 10) {
-            log.record(g, g + 1, report(g as usize + 1));
-        }
-        assert_eq!(log.recent.len(), FLUSH_HISTORY);
-        // evicted: the oldest remembered flush is reported
-        assert_eq!(log.report_for(1).rects, 11);
-        assert_eq!(log.report_for(FLUSH_HISTORY as u64 + 10).rects, FLUSH_HISTORY + 10);
     }
 }

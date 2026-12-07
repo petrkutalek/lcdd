@@ -90,9 +90,9 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 4. **Python drops the alpha channel** without compositing. lcdd composites onto the current framebuffer, so transparent PNGs draw correctly.
 5. **Brightness:** Python computes `int(255 - level/100*255)` in floating point. That gives 203 for level 20, where the exact value is 204. lcdd uses exact integer arithmetic.
 6. **Orientation and throughput:** the amount of data is the same in every orientation (`w·h·2` bytes plus 6 bytes of header). Measured: 246.9 kB/s in portrait and 246.0 kB/s in landscape, no difference (§10.2).
-7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the mirror mode and the orientation before `SCREEN_OFF` at init (whether `SET_MIRROR` alone affects the backlight was not tested; it is placed before `SCREEN_OFF` all the same), and brightness only while the screen is on.
-8. **Unused commands.** The Python code also defines CLEAR (white, portrait only) and TO_BLACK (untested). DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used. SET_MIRROR is sent only at INIT with mode 0 (§3.4 open point 2), RESET only on `POST /reset` (§4.7).
-9. **Lost bytes turn pixel data into commands** ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). Under sustained load the firmware loses bytes that USB has delivered and acknowledged; usbmon shows a correct stream from the host. The pixel counter of a bitmap then runs into the following bytes, and the firmware parses later pixel data as 6-byte commands, with the command code in byte 5 of each group. A captured case: one byte lost before a rectangle of color `0x776E` (bytes `6E 77`) gave `SET_BRIGHTNESS` with values 278 and 477, and the display became much brighter. The protocol has no acknowledgement, so the loss cannot be detected. lcdd therefore sends no pixel byte equal to a command code (`proto::COMMAND_CODES`: the codes of §3.2, those of item 8, `DISPLAY_PIXELS`, `SET_MIRROR` (122) and the unnamed codes 40 and 41 of the Python implementation). In the high byte (`rrrrrggg`) red moves one step down, or up where that is not safe; in the low byte (`gggbbbbb`) blue moves at most two steps; green never changes (`proto::wire_pixel`). About 10 % of the RGB565 colors change (6 487 of 65 536); the desired FB, the panel FB and `GET /framebuffer` keep the exact values. On the display a changed color takes the color of a neighboring step: in a ramp two or three neighboring steps merge. Which steps merge depends on the other channel bits; with green 43 and red 0, blue steps 4–6 and 11–13 merge into one band each. Of the test patterns, `03_ramps` loses red step 5 (equal to step 4), and a few grays in `03_ramps`, `05_gamma` and `06_levels` move by one step; `17_command_codes` shows the effect (HW-TESTING §8.9, §8.14). A shifted bitmap can still be drawn wrong until its area changes again; header bytes are not changed, and firmware commands not listed in the Python implementation are not covered.
+7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the mirror mode and the orientation before `SCREEN_OFF` at init, and brightness only while the screen is on. Whether `SET_MIRROR` alone affects the backlight was not tested; it is placed before `SCREEN_OFF` all the same (to be checked with HW-TESTING §8.1).
+8. **Unused commands.** The Python code also defines CLEAR (white, portrait only) and TO_BLACK (untested). DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used. SET_MIRROR is sent only at INIT with mode 0 (§4.4), RESET only on `POST /reset` (§4.7).
+9. **Lost bytes turn pixel data into commands** ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). Under sustained load the firmware loses bytes that USB has delivered and acknowledged; usbmon shows a correct stream from the host. The pixel counter of a bitmap then runs into the following bytes, and the firmware parses later pixel data as 6-byte commands, with the command code in byte 5 of each group. A captured case: one byte lost before a rectangle of color `0x776E` (bytes `6E 77`) gave `SET_BRIGHTNESS` with values 278 and 477, and the display became much brighter. The protocol has no acknowledgement, so the loss cannot be detected. lcdd therefore sends no pixel byte equal to a command code (`proto::COMMAND_CODES`: the codes of §3.2 and item 8, and the unnamed codes 40 and 41 of the Python implementation). In the high byte (`rrrrrggg`) red moves one step down, or up where that is not safe; in the low byte (`gggbbbbb`) blue moves at most two steps; green never changes (`proto::wire_pixel`). About 10 % of the RGB565 colors change (6 487 of 65 536); the desired FB, the panel FB and `GET /framebuffer` keep the exact values. On the display a changed color takes the color of a neighboring step: in a ramp two or three neighboring steps merge. Which steps merge depends on the other channel bits; with green 43 and red 0, blue steps 4–6 and 11–13 merge into one band each. Of the test patterns, `03_ramps` loses red step 5 (equal to step 4), and a few grays in `03_ramps`, `05_gamma` and `06_levels` move by one step; `17_command_codes` shows the effect (HW-TESTING §8.9, §8.14). A shifted bitmap can still be drawn wrong until its area changes again; header bytes are not changed, and firmware commands not listed in the Python implementation are not covered.
 
 ### 3.4 Comparison with the vendor's description
 
@@ -131,11 +131,12 @@ Source: [xushouzun/TurzxOpenSource](https://github.com/xushouzun/TurzxOpenSource
 
 **Not in the vendor document.** `SCREEN_OFF` (108), RESET (101), HELLO (69), CLEAR (102), TO_BLACK (103), DISPLAY_PIXELS (195) and the codes 40 and 41 are not mentioned; Studio has no screen-off function. The document therefore has nothing on the backlight behavior of §3.3 item 7 (§10.5), on the per-packet processing of §3.3 item 3, on lost bytes (§3.3 item 9, [issue #9](https://github.com/petrkutalek/lcdd/issues/9)), or on the reset risk of §4.7.
 
-**Open points** (for a later hardware test; point 2 is handled in the code):
+**Open points** (for a later hardware test):
 
 1. **Code 255 is not in `proto::COMMAND_CODES`.** The vendor lists 255 as a command. Pixel bytes `0xFF` are therefore sent unchanged, and after a byte loss (§3.3 item 9) a `0xFF` in byte 5 of a 6-byte group would be read as that command. What the firmware does with it is not documented. Adding 255 to the list would change every pixel byte `0xFF`, which includes both bytes of white (`0xFFFF`).
-2. **Mirror mode is not set.** If a previous program (Studio, turing-smart-screen-python) left the module mirrored, and the mode survives until lcdd starts, lcdd would draw mirrored. Whether the mode survives a reset or a USB power cycle is not documented. lcdd now sends `SET_MIRROR` 0 at INIT, between HELLO and `SET_ORIENTATION`, before `SCREEN_OFF` (§4.4), as Studio sends it before the orientation. That it leaves the backlight dark after INIT is still to be checked on the hardware (HW-TESTING §8.1).
-3. **Reply to 255.** The vendor never reads from the port, so whether the device answers 255 is not known. HELLO (§3.2) stays the connection check of lcdd.
+2. **Reply to 255.** The vendor never reads from the port, so whether the device answers 255 is not known. HELLO (§3.2) stays the connection check of lcdd.
+
+Whether a mirror mode set by another program survives a reset or a USB power cycle is not documented either; lcdd sets mode 0 at every INIT, so it does not depend on it.
 
 ## 4. Architecture
 
@@ -238,7 +239,7 @@ A dedicated signal thread with `sigwait()` would not need tokio, but blocking th
 
 If the device does not leave USB within 5 s, the port is closed and reopened all the same, which still re-initializes the device and redraws it. If the device is not connected when the request arrives, nothing is sent: the next connect clears `State::reset`, because INIT and the full redraw are what the reset would lead to.
 
-Stable device paths matter here: the device may come back as another `ttyACM` number, which only the `/dev/serial/` names follow (README, Device path).
+Stable device paths matter here: the device may come back as another `ttyACM` number, which only the `/dev/serial/` names follow ([README, Device path](../README.md#device-path)).
 
 Use: the daemon cannot see when the panel content is wrong (§3.3 item 1). A reset gives a client or a sleep hook a way to bring the module to a known state without a replug, e.g. after a system resume, where turing-smart-screen-python reports corrupted content and lost orientation while the device stayed on USB (issues #591, #419, PR #1069).
 
@@ -260,59 +261,15 @@ The algorithm is a pure function, `diff(desired, panel) -> Vec<Rect>`, and is un
 
 ## 6. HTTP API
 
-Client-facing reference: [API.md](API.md), and [openapi.yaml](openapi.yaml) (OpenAPI 3.1). This section adds the design reasons.
-
-| Method | Path | Request | Success response |
-|---|---|---|---|
-| `GET` | `/status` | – | `200` JSON: `connected, sub_revision, width, height, orientation, power` (`on` / `off` / `off-until-image`), `brightness, stats` |
-| `POST` | `/power` | `{"on": bool}` | `200` JSON status |
-| `POST` | `/brightness` | `{"level": 0..100}` | `200` JSON status |
-| `POST` | `/image?x=&y=&w=&h=[&wait=0\|1]` | body = raw PNG or JPEG, `Content-Type: image/png` or `image/jpeg` | `200` draw result, or `202` with `wait=0` |
-| `POST` | `/fill[?wait=0\|1]` | `{"x","y","w","h","color":"RRGGBB"}` | `200` draw result, or `202` with `wait=0` |
-| `POST` | `/refresh[?wait=0\|1]` | – | `200` draw result; panel FB invalidated, full redraw |
-| `POST` | `/reset[?wait=0\|1]` | – | `200` draw result of the full redraw after RESET and reconnect (§4.7); `wait=1` waits up to 15 s |
-| `GET` | `/framebuffer` | – | `200` `image/png` of the desired FB |
+Client-facing reference, with the endpoints, the request and response formats and the status codes: [API.md](API.md), and [openapi.yaml](openapi.yaml) (OpenAPI 3.1). This section gives the design reasons.
 
 Request rules:
-- JSON bodies require `Content-Type: application/json`.
-- `/image` requires `image/png` or `image/jpeg`. The format itself is detected from the magic bytes; a body that is neither format gets `415`.
+- JSON bodies require `Content-Type: application/json`; `/image` requires `image/png` or `image/jpeg`. The image format itself is detected from the magic bytes; a body that is neither format gets `415`.
 - Requiring these content types makes browsers send a CORS preflight, which the daemon does not answer, so a web page cannot post to it (CSRF).
 - Requests carrying an `Origin` header (sent by browsers) and requests whose `Host` is not an IP literal or `localhost` (DNS rebinding) are refused with `403`.
-- Query parameters are strict: unknown or duplicated parameters get `400`.
-
-`POST /power` and `POST /brightness` always wait until the command has been sent (up to the timeout) and then return the status.
-
-Draw result:
-
-```json
-{"flushed": true, "flush": {"rects": 2, "bytes": 2444, "ms": 10}}
-```
-
-`flush` describes the flush that carried the change. Several requests may have been coalesced into it. With `wait=0` the response is `{"flushed": false, "flush": null}`.
-
-Status:
-
-```json
-{"connected": true, "sub_revision": "USBMONITOR_3_5", "width": 320, "height": 480,
- "orientation": "portrait", "power": "on", "brightness": 50,
- "stats": {"flushes": 12, "commands": 30, "bytes": 401234, "connects": 1, "resets": 0,
-           "last_flush": {"rects": 1, "bytes": 2406, "ms": 10}}}
-```
-
-### Error codes
-
-| Code | Cause |
-|---|---|
-| `400` | malformed parameters or JSON; rectangle empty or outside the display |
-| `403` | `Origin` header present, or `Host` not local |
-| `404` / `405` | unknown path or method (`405` carries `Allow`) |
-| `408` | request body not complete within 30 s |
-| `413` | body larger than 2 MiB (`/image`) or 4 KiB (JSON) |
-| `415` | wrong `Content-Type`, or body is neither PNG nor JPEG |
-| `422` | image cannot be decoded, or its size is not `w`×`h` |
-| `431` | request line and headers larger than 16 KiB (no body, connection closed) |
-| `500` | internal error (a panic in the request handler); the daemon keeps serving |
-| `503` | `wait=1` timed out (device disconnected or too slow); the content stays in the desired FB |
+- Query parameters are strict: unknown or duplicated parameters get `400`, so a misspelled `wait` is not silently ignored.
+- `POST /power` and `POST /brightness` always wait until the command has been sent (up to the timeout) and then return the status, so a client sees the state the device has.
+- A panic in a request handler gives `500`; the daemon keeps serving (§6.2).
 
 ### 6.1 `wait` semantics
 
@@ -322,6 +279,8 @@ Status:
 | Client learns | data left the host (bytes, rects, time) | the request was accepted |
 | Fast senders | throttled: natural backpressure | intermediate states coalesced |
 | Device disconnected | `503` after the timeout | `202`, no signal |
+
+The report in the response describes the flush that carried the change; several requests may have been coalesced into it.
 
 `tcdrain()` returns once the cdc-acm driver has completed its write transfers, which means the device accepted the data over USB. Whether the pixels are actually on the panel cannot be known, because the protocol has no acknowledgement. The timeout is 5 s. A full frame takes 1.25 s, so the timeout leaves 4× margin.
 
@@ -365,7 +324,7 @@ lcdd bench [--brightness 0..100] <DEVICE>
 lcdd probe [--brightness 0..100] <DEVICE>
 ```
 
-`bench` and `probe` are compiled only with the cargo feature `hw-tests` (`cargo build --release --features hw-tests`). The parser accepts the subcommands in every build; without the feature, `lcdd` reports how to rebuild and exits with code 2. Leaving them out makes the default `lcdd` 34 kB smaller (1 220 904 B instead of 1 254 488 B) and keeps code that writes test patterns to the device out of production builds.
+`bench` and `probe` are compiled only with the cargo feature `hw-tests` (`cargo build --release --features hw-tests`). The parser accepts the subcommands in every build; without the feature, `lcdd` reports how to rebuild and exits with code 2. Leaving them out makes the default `lcdd` 33 kB smaller (1 224 864 B instead of 1 258 064 B) and keeps code that writes test patterns to the device out of production builds.
 
 Request limits are compile-time constants in `src/constants.rs` (§6.3), not options: they follow from the display size, not from the deployment.
 
@@ -379,7 +338,7 @@ The parser uses std only. Unknown options, duplicated options, missing or out-of
 - Bounded resources: 4 threads at rest (main, serial worker, 2 runtime workers), at most 4 more while images are decoded or PNGs encoded. The unit sets `TasksMax=16`.
 - Browser protection: `Origin` and `Host` checks, plus required content types (§6).
 - No `unsafe` in lcdd. termios goes through the safe `rustix` API.
-- No file access at runtime. That allows the strict systemd sandbox shown in the README:
+- No file access at runtime. That allows the strict systemd sandbox of `contrib/lcdd.service`:
   - `ProtectSystem=strict`,
   - `DevicePolicy=closed` with `DeviceAllow=char-ttyACM rw` (`PrivateDevices=yes` would hide the tty),
   - `IPAddressDeny=any` with `IPAddressAllow=` for `localhost` and `192.168.0.0/16`,
@@ -426,7 +385,7 @@ Measured with Rust 1.97 on x86_64 (decode = median time of `POST /image?wait=0` 
 | + `panic = "abort"` | 1 007 656 B | 450 792 B | 2.00 ms |
 | `opt-level = "z"` instead of `"s"`, with `panic = "abort"` | 1 032 280 B | 445 952 B | 2.30 ms |
 
-- The table was measured on an earlier code base (thread-based HTTP server, bench and probe built in); it compares the profiles, not the current sizes. Current default build: `lcdd` 1 220 904 B (1 254 488 B with `--features hw-tests`), `lcdd-mcp` 479 160 B.
+- The table was measured on an earlier code base (thread-based HTTP server, bench and probe built in); it compares the profiles, not the current sizes. Current default build with Rust 1.97: `lcdd` 1 224 864 B (1 258 064 B with `--features hw-tests`), `lcdd-mcp` 478 392 B.
 - The slower decode is negligible next to the serial transfer (1.25 s for a full frame).
 - `opt-level = "z"` makes `lcdd` larger and slower than `"s"`.
 - `panic = "abort"` is not used: a panic would end the whole process, and the display content would be lost on the restart by systemd. With unwinding, a panic in an HTTP handler ends only its tokio task: that request fails with `500` and the runtime keeps serving (§6.2). A panic in the serial worker ends the process with exit code 1, because without the worker no request could complete; systemd then restarts the daemon.
@@ -586,13 +545,13 @@ Fix: orientation before `SCREEN_OFF` in INIT; brightness only while the screen i
 
 | Event | Sent |
 |---|---|
-| start, `first-image` | HELLO, `SET_ORIENTATION`, `SCREEN_OFF`, full bitmap |
+| start, `first-image` | HELLO, `SET_MIRROR`, `SET_ORIENTATION`, `SCREEN_OFF`, full bitmap |
 | first image | bitmap, `SCREEN_ON`, `SET_BRIGHTNESS` |
 | `POST /power off` | `SCREEN_OFF` |
 | `POST /brightness` while off | nothing (stored) |
 | `POST /power on` | `SCREEN_ON`, `SET_BRIGHTNESS` (if changed) |
 
-The end-to-end test checks these sequences. Verified on the hardware (HW-TESTING §8.8, 2026-12-05): the backlight stays dark after start, after `POST /power off` and after a brightness change while off.
+The end-to-end test checks these sequences. Verified on the hardware (HW-TESTING §8.8, 2026-12-05): the backlight stays dark after start, after `POST /power off` and after a brightness change while off. `SET_MIRROR` was added to INIT later (§4.4) and is not covered by that check (HW-TESTING §8.1).
 
 ### 10.6 Service in the systemd sandbox (2026-12-05)
 
@@ -679,7 +638,7 @@ Error placement follows the specification: errors in tool arguments (missing or 
 
 - Input schemas are JSON Schema (2020-12, the default dialect) with `additionalProperties: false` and the display limits as `minimum`/`maximum`; the arguments are validated again on the server.
 - The same validation applies as in the REST API: the rectangle must fit on the display, and the image must be exactly `w`×`h`.
-- Results are text content holding the same JSON as the REST responses (§6).
+- Results are text content holding the same JSON as the REST responses ([API.md §3](API.md#3-endpoints)).
 
 ### 11.4 Bridge process
 
@@ -696,25 +655,7 @@ lcdd-mcp [--daemon ADDR:PORT]      (default 127.0.0.1:8523; also --help, --versi
 
 ### 11.5 Client configuration
 
-Claude Code:
-
-```bash
-claude mcp add lcd -- /usr/local/bin/lcdd-mcp --daemon 127.0.0.1:8523
-```
-
-Claude Desktop (`claude_desktop_config.json`) and other clients with the `mcpServers` format:
-
-```json
-{ "mcpServers": { "lcd": { "command": "/usr/local/bin/lcdd-mcp", "args": ["--daemon", "127.0.0.1:8523"] } } }
-```
-
-VS Code / GitHub Copilot (`.vscode/mcp.json`):
-
-```json
-{ "servers": { "lcd": { "type": "stdio", "command": "/usr/local/bin/lcdd-mcp", "args": ["--daemon", "127.0.0.1:8523"] } } }
-```
-
-An in-house client spawns `lcdd-mcp`, writes one JSON object per line and reads one line per request:
+The configuration for Claude Code, Claude Desktop and VS Code is in the [README](../README.md#mcp). An in-house client spawns `lcdd-mcp`, writes one JSON object per line and reads one line per request:
 
 ```
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}

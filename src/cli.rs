@@ -73,6 +73,7 @@ pub enum Command {
     Version,
 }
 
+/// The subcommand, selected by the first argument.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sub {
     Daemon,
@@ -157,10 +158,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     })
 }
 
+/// The value that follows the option `opt`.
 fn value<I: Iterator<Item = String>>(it: &mut I, opt: &str) -> Result<String, String> {
     it.next().ok_or_else(|| format!("{opt}: missing value"))
 }
 
+/// Stores the value of `opt`; an option given twice is an error.
 fn set<T>(slot: &mut Option<T>, opt: &str, v: T) -> Result<(), String> {
     if slot.replace(v).is_some() {
         return Err(format!("{opt}: given more than once"));
