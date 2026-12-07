@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::base64;
-use crate::constants::DISPLAY;
-use crate::service::{DrawResult, Error, Status, parse_rgb};
+use lcdd::constants::DISPLAY;
+use lcdd::service::{DrawResult, Error, Status, parse_rgb};
 
 /// Supported protocol revisions, newest first. The tool subset used here is identical in all.
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -306,7 +306,7 @@ fn as_text<T: Serialize>(r: Result<T, Error>) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::{Power, Stats};
+    use lcdd::worker::{Power, Stats};
     use std::sync::Mutex;
 
     #[derive(Default)]

@@ -5,8 +5,11 @@ use std::io::{self, BufRead, Read, Write};
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use lcdd::client::HttpLcd;
-use lcdd::mcp;
+use client::HttpLcd;
+
+mod base64;
+mod client;
+mod mcp;
 
 const USAGE: &str = "\
 usage: lcdd-mcp [--daemon ADDR:PORT]
@@ -106,8 +109,8 @@ mod tests {
     // the man page and the bash completion follow USAGE and the crate version
     #[test]
     fn man_page_and_completion() {
-        let man = include_str!("../../contrib/man/lcdd-mcp.1");
-        let completion = include_str!("../../contrib/bash-completion/lcdd-mcp");
+        let man = include_str!("../../../contrib/man/lcdd-mcp.1");
+        let completion = include_str!("../../../contrib/bash-completion/lcdd-mcp");
         let th = man.lines().find(|l| l.starts_with(".TH ")).expect(".TH line");
         assert!(th.contains(&format!("\"lcdd {}\"", env!("CARGO_PKG_VERSION"))), "{th}");
         let opts: Vec<&str> = USAGE

@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::mcp::Lcd;
-use crate::service::{DrawResult, Error, Status, sniff};
+use lcdd::service::{DrawResult, Error, Status, sniff};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longer than the daemon's wait timeout (5 s) plus a full-frame transfer.
