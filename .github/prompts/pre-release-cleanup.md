@@ -2,7 +2,7 @@
 
 Instructions for an LLM agent that prepares the repository for a release.
 
-The general rules in [`CLAUDE.md`](../../CLAUDE.md) apply as well.
+The general rules in [`AGENTS.md`](../../AGENTS.md) apply as well.
 
 ## Task
 
@@ -18,7 +18,7 @@ Read every file before you edit anything: `src/**`, `src/bin/lcdd-mcp/**`, `buil
 - Safe: no new `unsafe`; no `unwrap`/`expect` on paths that can fail at runtime unless an invariant guarantees success, in which case a comment names the invariant; explicit integer conversions; no silently ignored errors.
 - Reasonably minimal: remove dead code, unused items, duplicate helpers, redundant clones and casts, and outdated or wrong comments. Add no dependencies.
 - Do not change public behavior: the same CLI, HTTP API, MCP tools, wire protocol, timing and output formats. If a fix would need a behavior change, leave the code as it is and list the issue in the PR description under "Not changed".
-- Python in `tests/` and `tools/`, and shell scripts: the same rules, plus the general rules in `CLAUDE.md`.
+- Python in `tests/` and `tools/`, and shell scripts: the same rules, plus the general rules in `AGENTS.md`.
 
 ### 3. Documentation consistent with the code
 
@@ -41,13 +41,13 @@ Read every file before you edit anything: `src/**`, `src/bin/lcdd-mcp/**`, `buil
 
 ### 6. Verification (all of these must pass before you push)
 
-Run the checks listed in `CLAUDE.md`. Also compare the `--help` output of both binaries with the man pages and completions.
+Run the checks listed in `AGENTS.md`. Also compare the `--help` output of both binaries with the man pages and completions.
 
 ### 7. Pull request
 
 - Branch: `cleanup/pre-release-<short-topic>` from the latest `origin/main`.
 - Split the work into commits by area (code, docs, man/completion), with clear imperative commit messages.
-- Open a draft PR assigned to `petrkutalek` (see `CLAUDE.md`).
+- Open a draft PR assigned to `petrkutalek` (see `AGENTS.md`).
 - Description:
   - **Summary**: what kind of inconsistencies were fixed.
   - **Changes**: one list per area (code, documentation, diagrams, man pages and completions, tests).
