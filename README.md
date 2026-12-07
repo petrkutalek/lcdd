@@ -105,7 +105,7 @@ They complete the options and their fixed values (`--initial-power` modes, `--br
 cd contrib/arch && make install
 ```
 
-[contrib/arch/Makefile](contrib/arch/Makefile) wraps the commands: `make` builds the package, `make install` builds and installs it, `make srcinfo` writes `.SRCINFO` for the AUR, `make lint` runs `namcap`, `make clean` and `make distclean` remove the build output. For another release, set `pkgver` and run `make sums` (`updpkgsums` from the package `pacman-contrib`).
+[contrib/arch/Makefile](contrib/arch/Makefile) wraps the commands: `make` builds the package, `make install` builds and installs it, `make srcinfo` writes `.SRCINFO` for the AUR, `make lint` runs `namcap`, `make clean` removes the build output and the downloaded source archive, `make distclean` also `.SRCINFO`. For another release, set `pkgver` and run `make sums` (`updpkgsums` from the package `pacman-contrib`).
 
 ## Usage
 

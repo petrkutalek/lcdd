@@ -4,8 +4,9 @@
 #   make srcinfo    write .SRCINFO from the PKGBUILD (for the AUR)
 #   make sums       update sha256sums in the PKGBUILD after a pkgver change
 #   make lint       namcap on the PKGBUILD and the built package
-#   make clean      remove the build directories and built packages
-#   make distclean  clean, and remove the downloaded source archive and .SRCINFO
+#   make clean      remove the build directories, built packages and the downloaded
+#                   source archive
+#   make distclean  clean, and remove .SRCINFO
 # Extra makepkg options: make MAKEPKG="makepkg --nodeps"
 
 .POSIX:
@@ -34,7 +35,7 @@ lint:
 
 clean:
 	rm -rf src pkg
-	rm -f ./*.pkg.tar.* .SRCINFO.tmp
+	rm -f ./*.pkg.tar.* ./lcdd-*.tar.gz .SRCINFO.tmp
 
 distclean: clean
-	rm -f ./lcdd-*.tar.gz .SRCINFO
+	rm -f .SRCINFO
