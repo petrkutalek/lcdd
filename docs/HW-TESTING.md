@@ -142,7 +142,7 @@ curl -s --data-binary @full.png -H 'Content-Type: image/png' 'http://127.0.0.1:8
 
 Expected:
 - The screen turns on showing the complete picture, without a white flash and without a visible top-to-bottom drawing.
-- The response is `"flushed":true` with `"bytes":307218` (frame 307 206 B, `SCREEN_ON` and `SET_BRIGHTNESS` 6 B each) and `"ms"` around 1250.
+- The response is `"flushed":true` with `"bytes":307218` (frame 307 206 B, `SCREEN_ON` and `SET_BRIGHTNESS` 6 B each) and `"ms"` around 1290 (frame 1250 ms, 10 ms pauses after its header, its pixels, `SCREEN_ON` and `SET_BRIGHTNESS`).
 
 ### 8.3 Partial updates
 
@@ -150,7 +150,7 @@ Expected:
 curl -s --data-binary @field.png -H 'Content-Type: image/png' 'http://127.0.0.1:8523/image?x=10&y=10&w=100&h=20'
 ```
 
-Expected: a green field at the top left, `"rects":1`, `"bytes":4006`, `"ms"` around 16.
+Expected: a green field at the top left, `"rects":1`, `"bytes":4006`, `"ms"` around 36 (16 ms of transfer, two 10 ms pauses).
 
 Send the same request again. Expected: `"rects":0`, `"bytes":0`.
 
@@ -224,7 +224,7 @@ Stop the daemon and start it with the splash (replace the device path):
 ```
 
 Expected:
-- the white power-up screen disappears, then the whole splash screen appears at once (about 1.25 s after start, no partly drawn frame),
+- the white power-up screen disappears, then the whole splash screen appears at once (about 1.4 s after start: 100 ms after opening the port, the init commands with their pauses, the full frame; no partly drawn frame),
 - `curl -s http://127.0.0.1:8523/status` shows `"power":"on"`,
 - after unplug and replug, the splash appears again,
 - the first image sent with `curl` (§8.2) replaces only its rectangle; the rest of the splash stays.
@@ -306,7 +306,7 @@ uv run tools/anim.py
 uv run tools/anim.py --mode refresh --frames 10
 ```
 
-Expected with the default `--mode full` (ball radius 20 px, 6 px per frame): about 2 rectangles and 4.4 kB per frame, which is 1.4 % of a full frame, and roughly 20 ms of transfer instead of 1250 ms. The ball moves smoothly, and the background never flickers. With `--mode refresh` every frame is a full redraw (about 1.25 s each), drawn visibly from top to bottom. `--mode rect` sends only the rectangle around the ball and should give the same byte counts as `full`.
+Expected with the default `--mode full` (ball radius 20 px, 6 px per frame): about 2 rectangles and 4.4 kB per frame, which is 1.4 % of a full frame, and roughly 20 ms of transfer instead of 1250 ms (measured before the 10 ms pauses; since then each rectangle adds 20 ms, and the cost model of DESIGN §5 merges rectangles more readily, so the counts can differ). The ball moves smoothly, and the background never flickers. With `--mode refresh` every frame is a full redraw (about 1.25 s each), drawn visibly from top to bottom. `--mode rect` sends only the rectangle around the ball and should give the same byte counts as `full`.
 
 ### 8.11 Installed service in the systemd sandbox (DESIGN §10.6)
 

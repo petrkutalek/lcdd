@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::constants::{
-    BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, FLUSH_HISTORY, MAX_RECTS, ORIENTATION, POLL_INTERVAL,
-    RESET_HANGUP_TIMEOUT,
+    BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, FLUSH_HISTORY, MAX_RECTS, OPEN_DELAY, ORIENTATION, POLL_INTERVAL,
+    RESET_HANGUP_TIMEOUT, SEND_GAP,
 };
 use crate::diff::diff;
 use crate::fb::Framebuffer;
@@ -336,7 +336,7 @@ impl Worker {
             && screen_off
             && self.applied_on != Some(false)
         {
-            match port.write_all(&proto::screen_off()).and_then(|()| port.drain()) {
+            match port.send(&proto::screen_off(), SEND_GAP) {
                 Ok(()) => eprintln!("lcdd: screen switched off"),
                 Err(e) => eprintln!("lcdd: {}: cannot switch the screen off: {e}", self.device.display()),
             }
@@ -356,7 +356,7 @@ impl Worker {
     /// `RESET_HANGUP_TIMEOUT` is reopened all the same.
     fn reset_device(&mut self) {
         let port = self.port.as_mut().expect("connected");
-        if let Err(e) = port.write_all(&proto::reset()).and_then(|()| port.drain()) {
+        if let Err(e) = port.send(&proto::reset(), SEND_GAP) {
             self.disconnect(&format!("write failed: {e}"));
             return;
         }
@@ -404,7 +404,7 @@ impl Worker {
         let mut bytes = 0;
 
         if !want_on && self.applied_on != Some(false) {
-            port.write_all(&proto::screen_off())?;
+            port.send(&proto::screen_off(), SEND_GAP)?;
             self.applied_on = Some(false);
             commands += 1;
             bytes += HEADER_LEN;
@@ -416,28 +416,27 @@ impl Worker {
                 // no pixel byte may look like a command code (proto::wire_pixel, issue #9)
                 payload.extend_from_slice(&proto::wire_pixel(*p));
             }
-            // header in its own write(), payload in chunks, as the Python implementation does
-            port.write_all(&r.bitmap_header())?;
-            port.write_chunked(&payload, BITMAP_CHUNK)?;
+            // header in its own write(), payload in chunks, as the Python implementation does;
+            // a pause after each, as TURZX Studio does
+            port.send(&r.bitmap_header(), SEND_GAP)?;
+            port.send_chunked(&payload, BITMAP_CHUNK, SEND_GAP)?;
             commands += 1;
             bytes += HEADER_LEN + payload.len();
         }
-        port.drain()?;
 
         if want_on && self.applied_on != Some(true) {
-            port.write_all(&proto::screen_on())?;
+            port.send(&proto::screen_on(), SEND_GAP)?;
             self.applied_on = Some(true);
             commands += 1;
             bytes += HEADER_LEN;
         }
         if want_on && self.applied_brightness != Some(brightness) {
             // the level is validated before it reaches the state
-            port.write_all(&proto::brightness(brightness).expect("brightness 0..100"))?;
+            port.send(&proto::brightness(brightness).expect("brightness 0..100"), SEND_GAP)?;
             self.applied_brightness = Some(brightness);
             commands += 1;
             bytes += HEADER_LEN;
         }
-        port.drain()?;
         Ok((commands, bytes))
     }
 
@@ -493,19 +492,20 @@ impl Worker {
     }
 }
 
-/// HELLO, mirror off, orientation, screen off (hides the white power-up screen).
+/// After `OPEN_DELAY`: HELLO, mirror off, orientation, screen off (hides the white
+/// power-up screen), each followed by `SEND_GAP`.
 /// SCREEN_OFF comes last: other commands sent after it switch the backlight on again.
 fn init(port: &mut Port) -> std::io::Result<Option<&'static str>> {
-    port.write_all(&proto::hello())?;
+    thread::sleep(OPEN_DELAY);
+    port.send(&proto::hello(), SEND_GAP)?;
     let mut reply = [0u8; HEADER_LEN];
     let n = port.read_timeout(&mut reply)?;
     port.flush_input()?;
     let sub_revision = proto::sub_revision(&reply[..n]);
 
-    port.write_all(&proto::set_mirror_normal())?;
-    port.write_all(&proto::set_orientation(ORIENTATION))?;
-    port.write_all(&proto::screen_off())?;
-    port.drain()?;
+    port.send(&proto::set_mirror_normal(), SEND_GAP)?;
+    port.send(&proto::set_orientation(ORIENTATION), SEND_GAP)?;
+    port.send(&proto::screen_off(), SEND_GAP)?;
     Ok(sub_revision)
 }
 

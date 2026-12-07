@@ -11,7 +11,7 @@ API version: lcdd 2.1.0.
 - Display: **320 × 480 pixels, portrait**. Origin `(0, 0)` is the top-left corner; `x` grows to the right, `y` grows down. Valid pixels: `x` 0..319, `y` 0..479.
 - Colors are stored as RGB565 (5 bits red, 6 green, 5 blue). `RRGGBB` values and image pixels are converted by dropping the low bits of each channel (`GET /framebuffer` expands them back by bit replication, e.g. `336699` reads back as `31659C`). Semi-transparent pixels are blended in 8 bits per channel before the conversion.
 - The daemon keeps the whole display content in memory and sends only changed pixels to the device. Drawing the same content again costs nothing.
-- Transfer speed to the device is about 246 kB/s: a full screen takes about 1.25 s, a 100×20 area about 16 ms.
+- Transfer speed to the device is about 246 kB/s, and every rectangle adds 20 ms of pauses: a full screen takes about 1.27 s, a 100×20 area about 36 ms.
 - The display content survives USB disconnects: the daemon redraws it after the device comes back.
 
 ## 2. Request rules
@@ -88,7 +88,7 @@ Response `200`, `application/json`:
     "bytes": 401234,
     "connects": 1,
     "resets": 0,
-    "last_flush": {"rects": 1, "bytes": 2406, "ms": 10}
+    "last_flush": {"rects": 1, "bytes": 2406, "ms": 30}
   }
 }
 ```
@@ -165,7 +165,7 @@ Rules:
 Response with `wait=1` (default): `200`, *draw result*:
 
 ```json
-{"flushed": true, "flush": {"rects": 1, "bytes": 4006, "ms": 16}}
+{"flushed": true, "flush": {"rects": 1, "bytes": 4006, "ms": 36}}
 ```
 
 Response with `wait=0`: `202`:
@@ -251,7 +251,7 @@ With `wait=0`, rapid updates of the same area are merged: only the latest conten
 
 ## 5. Client guidelines
 
-- **Draw only what changes.** Divide the screen into areas (header, values, footer) and post each area as its own image when it changes. A 100×20 field takes about 16 ms; the full screen 1.25 s.
+- **Draw only what changes.** Divide the screen into areas (header, values, footer) and post each area as its own image when it changes. A 100×20 field takes about 36 ms; the full screen 1.27 s.
 - **Do not worry about redundant updates.** Posting unchanged content sends nothing to the device (`"rects": 0`).
 - **Render text yourself.** The API has no text drawing. Render text into a PNG of the area's exact size, e.g. with Pillow, and post it.
 - **Prefer PNG for UI graphics** (sharp, small for flat colors). Use JPEG for photos.
@@ -351,7 +351,7 @@ if __name__ == "__main__":
 | max request line and headers | 16 KiB |
 | connections | at most 32 open; closed after 10 s without a request |
 | wait timeout | 5 s |
-| throughput to device | about 246 kB/s (full screen 1.25 s) |
+| throughput to device | about 246 kB/s (full screen 1.27 s), plus 20 ms of pauses per rectangle |
 | authentication | none; local access only |
 | state persistence | in memory only; a daemon restart starts with the configured background or splash |
 

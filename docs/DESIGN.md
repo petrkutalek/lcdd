@@ -27,7 +27,8 @@
 | Concurrency model | HTTP on `hyper` 1 over a small `tokio` runtime; the serial port in its own std thread (rationale in §9) |
 | Orientation | compile-time constant **portrait** (measured: same throughput as landscape, §10.2) |
 | Write mode | header in its **own `write()`**, payload in chunks of `width·8` bytes (a multiple of 64 B), as in Python. Combined writes are not drawn by the device (§10.3) |
-| Per-command overhead `C` | compile-time constant **32 B** (measured ≈ 27 B incl. header with split writes, §10.2) |
+| Pauses | **100 ms** after opening the port, **10 ms** after every batch sent (each command, each bitmap header, each bitmap payload), after `tcdrain()`; as TURZX Studio (§3.3 item 10) |
+| Per-command overhead `C` | compile-time constant **4970 B**: 32 B measured (≈ 27 B incl. header with split writes, §10.2) plus the two 10 ms pauses of a bitmap at 246.9 kB/s |
 | `wait` timeout | **5 s** (full frame takes 1.25 s) |
 | Rectangle outside the display | `400` |
 | Image size ≠ `w`×`h` | `422`, no scaling |
@@ -93,6 +94,7 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the mirror mode and the orientation before `SCREEN_OFF` at init, and brightness only while the screen is on. Whether `SET_MIRROR` alone has the same effect was not tested; it is sent before `SCREEN_OFF` all the same.
 8. **Unused commands.** The Python code also defines CLEAR (white, portrait only) and TO_BLACK (untested). DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. The manufacturer's document adds a connection probe, code 255 with all coordinates 0 and no reply read. None of these are used; SET_MIRROR is sent only at INIT with mode 0, RESET only on `POST /reset` (§4.7).
 9. **Lost bytes turn pixel data into commands** ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). Under sustained load the firmware loses bytes that USB has delivered and acknowledged; usbmon shows a correct stream from the host. The pixel counter of a bitmap then runs into the following bytes, and the firmware parses later pixel data as 6-byte commands, with the command code in byte 5 of each group. A captured case: one byte lost before a rectangle of color `0x776E` (bytes `6E 77`) gave `SET_BRIGHTNESS` with values 278 and 477, and the display became much brighter. The protocol has no acknowledgement, so the loss cannot be detected. lcdd therefore sends no pixel byte equal to a command code (`proto::COMMAND_CODES`: the codes of §3.2, those of item 8, `DISPLAY_PIXELS`, `SET_MIRROR` (122) and the unnamed codes 40 and 41 of the Python implementation). In the high byte (`rrrrrggg`) red moves one step down, or up where that is not safe; in the low byte (`gggbbbbb`) blue moves at most two steps; green never changes (`proto::wire_pixel`). About 10 % of the RGB565 colors change (6 487 of 65 536); the desired FB, the panel FB and `GET /framebuffer` keep the exact values. On the display a changed color takes the color of a neighboring step: in a ramp two or three neighboring steps merge. Which steps merge depends on the other channel bits; with green 43 and red 0, blue steps 4–6 and 11–13 merge into one band each. Of the test patterns, `03_ramps` loses red step 5 (equal to step 4), and a few grays in `03_ramps`, `05_gamma` and `06_levels` move by one step; `17_command_codes` shows the effect (HW-TESTING §8.9, §8.14). A shifted bitmap can still be drawn wrong until its area changes again; header bytes are not changed, and firmware commands not listed in the Python implementation are not covered. This includes the probe code 255 of the manufacturer's document: `0xFF` is the byte of white in both halves of a pixel, so covering it would shift every white and near-white pixel. On the tested module the probe has no effect: it gets no reply and changes nothing on the display, with coordinates 0 and with non-zero coordinates, and HELLO is answered normally after it (HW-TESTING §8.15, 2026-12-07). `0xFF` therefore stays out of `COMMAND_CODES`.
+10. **Pauses.** TURZX Studio waits 100 ms after opening the port and 10 ms after a bitmap header and after its pixels (§3.4). lcdd waits 100 ms after opening the port (`OPEN_DELAY`) and, after every batch it sends (a command, a bitmap header, a bitmap payload), waits for `tcdrain()` and then 10 ms (`SEND_GAP`, `Port::send`). The pause therefore starts when the driver has handed the batch over USB, so the device sees a quiet line of at least 10 ms after it. Cost: 20 ms per rectangle (a full frame 1.27 s instead of 1.25 s, a 100×20 field 36 ms instead of 16 ms), 10 ms per other command, and 100 ms plus 40 ms at every (re)connect. The diff accounts for it through `C` (§5). `lcdd bench` and `lcdd probe` send without these pauses, so the bench still measures the device alone. Whether the pauses are needed was not tested: without them the four tested modules worked (§10.4).
 
 ### 3.4 Manufacturer's description compared
 
@@ -107,11 +109,11 @@ The manufacturer's [`serial-protocol.md`](https://github.com/xushouzun/TurzxOpen
 | Codes not in the document | – | HELLO 69, RESET 101, SCREEN_OFF 108 |
 | Brightness | level 0–255, X = 255 − level | level 0–100, X = 255·(100−level)/100; the same encoding with another scale. X values above 255 are accepted by the firmware (§3.3 item 9) |
 | Modem lines | DTR and RTS on, no flow control | no flow control (`CRTSCTS` cleared); the line levels are left as the Linux tty layer sets them on open |
-| Start | open, 100 ms, 255, 100 ms, 110 (X = 0), 109, 100 ms, 122 (mode 0), 121, 500 ms, 110 (target), 197 header, 10 ms, pixels, 10 ms | open, HELLO, 122 (mode 0), 121, 108, bitmaps, 109, 110 (§4.4); no delays |
+| Start | open, 100 ms, 255, 100 ms, 110 (X = 0), 109, 100 ms, 122 (mode 0), 121, 500 ms, 110 (target), 197 header, 10 ms, pixels, 10 ms | open, 100 ms, then HELLO, 122 (mode 0), 121, 108, bitmaps, 109, 110 (§4.4), each followed by 10 ms; no 500 ms after 121 |
 | Screen off | never sent | sent at INIT and on power off, to hide the white power-up screen and to switch the backlight off (§3.3 item 7) |
 | Update rate | changed regions about once per second | as fast as clients draw, coalesced (§4.3) |
 
-The document states that its delays mirror Studio's implementation and that the firmware may tolerate other timing. Whether the delays affect the byte loss of §3.3 item 9 was not tested.
+The document states that its delays mirror Studio's implementation and that the firmware may tolerate other timing. lcdd takes over the 100 ms after opening and the 10 ms after every batch (§3.3 item 10). Whether the pauses affect the byte loss of §3.3 item 9 was not tested.
 
 ## 4. Architecture
 
@@ -128,7 +130,7 @@ The document states that its delays mirror Studio's implementation and that the 
 
 1. Wait on a `Condvar` until there is work: a new `write_gen`, a refresh, an invalid panel FB (after a (re)connect), or a power or brightness state that differs from what was last sent. While idle, check the port for hang-up once per second.
 2. Under the lock: note `write_gen`, the power state and the brightness, diff the desired FB against the panel FB, copy the pixels of the resulting rectangles (§5), unlock. The diff covers the whole screen (153 600 `u16` comparisons), so no dirty-region bookkeeping is needed. If the panel FB is invalid, every pixel counts as changed.
-3. Without the lock, send the flush in the order of §4.4: `SCREEN_OFF` if needed, the rectangles (pixel bytes that equal a command code replaced, §3.3 item 9), `tcdrain()`, `SCREEN_ON` and brightness if needed, `tcdrain()`. Bitmaps are sent whatever the power state; the panel keeps pixels sent while it is off. HTTP handlers are never blocked for the duration of a serial transfer.
+3. Without the lock, send the flush in the order of §4.4: `SCREEN_OFF` if needed, the rectangles (pixel bytes that equal a command code replaced, §3.3 item 9), `SCREEN_ON` and brightness if needed. Every command, bitmap header and bitmap payload is followed by `tcdrain()` and a 10 ms pause (§3.3 item 10). Bitmaps are sent whatever the power state; the panel keeps pixels sent while it is off. HTTP handlers are never blocked for the duration of a serial transfer.
 4. Update the panel FB, set `flushed_gen` to the noted `write_gen`, update the statistics and publish the flush in the flush log: a `tokio::sync::watch` channel holding the latest flushed generation and the reports of the last 16 flushes, each with the range of generations it carried. HTTP handlers waiting for a generation wake up and take the report of the flush that carried their change (§6.1). A write error instead marks the port as disconnected (§4.3).
 
 The worker sleeps on a `Condvar` because it is a std thread; the HTTP side never blocks on it. It only takes the `Mutex` for short updates of the desired FB and notifies the `Condvar`.
@@ -168,7 +170,7 @@ Further rules:
 
 A newly visible screen therefore always shows a complete frame. This covers the first image, `POST /power` and the redraw after a reconnect.
 
-While the screen is off, only bitmaps follow `SCREEN_OFF` (§3.3). `POST /brightness` while off stores the level and returns at once; the level is sent right after the next `SCREEN_ON`. The two commands (12 B) are sent within about 0.25 ms of each other.
+While the screen is off, only bitmaps follow `SCREEN_OFF` (§3.3). `POST /brightness` while off stores the level and returns at once; the level is sent right after the next `SCREEN_ON`. The two commands (12 B) are sent about 10 ms apart (§3.3 item 10).
 
 The probe also showed that brightness 0 % is fully dark, so it looks the same as off. The fallbacks considered before the probe (switching on at brightness 0 and then drawing, or switching on and then drawing) are not needed.
 
@@ -195,7 +197,7 @@ The SVG uses the fonts Inter and JetBrains Mono (both SIL Open Font License); a 
 1. `signal::stop_requested` (tokio's signal handling) completes. It is polled once before the address is bound, so the handlers are in place before the first request.
 2. `http::serve` shuts the runtime down: the accept loop, every connection and every request in progress end. Blocking work in progress (decoding, PNG encoding) gets up to 1 s (`HTTP_STOP_TIMEOUT`). After this nothing changes the state any more.
 3. `Shared::stop` sets `State::lifecycle` to `Stopping` and wakes the worker. The worker completes the flush in progress, so no bitmap is cut off and the panel does not wait for pixel data that never comes (§3.3 item 2). With `--on-exit off` it then sends `SCREEN_OFF`, if the screen is on, followed by `tcdrain()`, closes the port and sets `Stopped`. Nothing follows `SCREEN_OFF`, and brightness is only ever sent while the screen is on, so the backlight goes off too (§3.3 item 7, §10.5).
-4. The main thread waits for `Stopped` for at most 3 s (`STOP_TIMEOUT`: a full frame takes 1.25 s) and exits with status 0. If the worker does not finish in time, e.g. because a write to the device blocks, the daemon logs it and exits anyway.
+4. The main thread waits for `Stopped` for at most 5 s (`STOP_TIMEOUT`: a full frame takes 1.25 s, and a flush of `MAX_RECTS` = 64 rectangles has up to 1.3 s of pauses) and exits with status 0. If the worker does not finish in time, e.g. because a write to the device blocks, the daemon logs it and exits anyway.
 
 While the device is unplugged, the worker waits for its next open attempt; the stop request ends that wait, so the daemon exits at once. `--on-exit keep` skips `SCREEN_OFF` and leaves the last content on.
 
@@ -224,7 +226,7 @@ Risk: reports in turing-smart-screen-python say that a reset can leave some modu
 
 ![diff](diff-rects.svg)
 
-Cost model: `cost(rect) = C + 2·w·h` bytes, where `C` is the fixed cost of one command expressed in bytes. It covers the 6-byte header plus the firmware's per-command time, multiplied by the throughput. `C` is a constant in the code, measured with `lcdd bench`.
+Cost model: `cost(rect) = C + 2·w·h` bytes, where `C` is the fixed cost of one command expressed in bytes. It covers the 6-byte header plus the per-command time, multiplied by the throughput. `C` is a constant in the code: the 32 B measured with `lcdd bench` plus the two 10 ms pauses of a bitmap (§3.3 item 10) at 246.9 kB/s, 4970 B in all. A rectangle of 2 485 px therefore costs as much in pauses as in pixels, so neighboring changes are merged into larger rectangles than without the pauses.
 
 1. **Row spans:** for every row, find the first and last changed pixel.
 2. **Bands:** join consecutive changed rows into bands with x range `[min x0, max x1]`.
@@ -261,7 +263,7 @@ Request rules:
 Draw result:
 
 ```json
-{"flushed": true, "flush": {"rects": 2, "bytes": 2444, "ms": 10}}
+{"flushed": true, "flush": {"rects": 2, "bytes": 2444, "ms": 50}}
 ```
 
 `flush` describes the flush that carried the change. Several requests may have been coalesced into it. With `wait=0` the response is `{"flushed": false, "flush": null}`.
@@ -272,7 +274,7 @@ Status:
 {"connected": true, "sub_revision": "USBMONITOR_3_5", "width": 320, "height": 480,
  "orientation": "portrait", "power": "on", "brightness": 50,
  "stats": {"flushes": 12, "commands": 30, "bytes": 401234, "connects": 1, "resets": 0,
-           "last_flush": {"rects": 1, "bytes": 2406, "ms": 10}}}
+           "last_flush": {"rects": 1, "bytes": 2406, "ms": 30}}}
 ```
 
 ### Error codes
@@ -540,7 +542,7 @@ Correction: in the later check of §10.5, the backlight was lit after start (bla
 
 Known gap: the protocol has no acknowledgement, so the daemon cannot notice if the device ignores data, as it ignores combined writes (§10.3). With split writes this was not observed.
 
-Typical update times at 246 kB/s: a 100×20 text field (4 kB) takes 16 ms, a 320×60 strip (38 kB) 156 ms.
+Typical update times at 246 kB/s: a 100×20 text field (4 kB) takes 16 ms, a 320×60 strip (38 kB) 156 ms. Measured before the pauses of §3.3 item 10, which add 20 ms per rectangle.
 
 Step-by-step instructions: [HW-TESTING.md](HW-TESTING.md).
 

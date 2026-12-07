@@ -80,6 +80,9 @@ class FakeDisplay:
         self.link = link
         self.fb = [0] * (W * H)
         self.events = []
+        # time each event was parsed, parallel to `events`; `take_events` moves it to `times`
+        self.stamps = []
+        self.times = []
         self.errors = []
         # pixel payload bytes equal to a command code; the daemon must send none
         self.code_bytes = 0
@@ -192,6 +195,7 @@ class FakeDisplay:
     def event(self, e):
         with self.lock:
             self.events.append(e)
+            self.stamps.append(time.monotonic())
 
     def take_events(self, settle=0.3):
         # tcdrain() on a pty returns before this reader has parsed the data: wait until quiet
@@ -204,6 +208,7 @@ class FakeDisplay:
             time.sleep(0.02)
         with self.lock:
             ev, self.events = self.events, []
+            self.times, self.stamps = self.stamps, []
         return ev
 
 
@@ -624,6 +629,11 @@ def run_tests(fake, mcp_binary):
     # start: HELLO, orientation, screen off, full background frame; no brightness, screen stays off
     ev = fake.take_events()
     check("init sequence", ev[:4] == INIT, ev[:4])
+    # SEND_GAP (10 ms) after every command; a bitmap has two: after its header and its payload
+    gaps = [round((b - a) * 1e3, 1) for a, b in zip(fake.times, fake.times[1:])]
+    need = [20 if isinstance(e, tuple) and e[0] == "BITMAP" else 10 for e in ev[1:]]
+    check("init: pause of at least 10 ms after each command, 20 ms before a bitmap",
+          len(gaps) >= 4 and all(g >= n - 1 for g, n in zip(gaps, need)), list(zip(ev[1:], gaps)))
     check("no brightness while off", not any(isinstance(e, tuple) and e[0] == "BRIGHTNESS" for e in ev), ev)
     check("full background frame drawn", ("BITMAP", 0, 0, 320, 480) in ev, ev)
     check("screen stays off until first image", "ON" not in ev, ev)

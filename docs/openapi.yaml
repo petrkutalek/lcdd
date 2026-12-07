@@ -318,7 +318,7 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/DrawResult" }
-          example: { flushed: true, flush: { rects: 1, bytes: 4006, ms: 16 } }
+          example: { flushed: true, flush: { rects: 1, bytes: 4006, ms: 36 } }
     Accepted:
       description: Change accepted, not yet sent (wait=0).
       content:

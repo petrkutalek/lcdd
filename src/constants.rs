@@ -12,11 +12,25 @@ pub const ORIENTATION: Orientation = Orientation::Portrait;
 /// Logical display size in `ORIENTATION`.
 pub const DISPLAY: (u16, u16) = ORIENTATION.size();
 
+/// Pause after opening the port, before the first command (TURZX Studio waits 100 ms).
+pub const OPEN_DELAY: Duration = Duration::from_millis(100);
+
+/// Pause after every batch sent to the device, once the driver has handed it over: after
+/// each command, after a bitmap header and after its payload (TURZX Studio waits 10 ms
+/// around each bitmap; docs/DESIGN.md §3.4).
+pub const SEND_GAP: Duration = Duration::from_millis(10);
+
+/// Measured throughput of bitmap payload in bytes per second (docs/DESIGN.md §10.2).
+const THROUGHPUT_BPS: u128 = 246_900;
+
 /// Fixed cost of one DISPLAY_BITMAP command, in payload-byte equivalents, including
 /// the 6-byte header. Measured with the split write (header in its own write()):
-/// 1x1 px takes 0.118 ms, of which 0.033 ms is transfer -> 0.085 ms ~ 21 B, + 6 B header;
-/// rounded up for margin.
-pub const CMD_OVERHEAD_BYTES: usize = 32;
+/// 1x1 px takes 0.118 ms, of which 0.033 ms is transfer -> 0.085 ms ~ 21 B, + 6 B header,
+/// rounded up to 32 B; plus the two `SEND_GAP` pauses of a bitmap (header, payload)
+/// at the measured throughput: 2 x 10 ms x 246.9 kB/s = 4938 B.
+pub const CMD_OVERHEAD_BYTES: usize = 32 + (2 * SEND_GAP.as_micros() * THROUGHPUT_BPS / 1_000_000) as usize;
+
+const _: () = assert!(CMD_OVERHEAD_BYTES == 4970);
 
 /// Bitmap payload is written in pieces of this size, after the header in its own write(),
 /// as the Python implementation does. The device does not draw a header + payload written
@@ -40,8 +54,9 @@ pub const MAX_RECTS: usize = 64;
 pub const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long the daemon waits for the serial worker when it stops: a flush in progress
-/// (at most a full frame, ~1.25 s) is completed, then SCREEN_OFF is sent.
-pub const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+/// is completed (a full frame ~1.25 s; with `MAX_RECTS` rectangles up to ~1.3 s more for
+/// the `SEND_GAP` pauses), then SCREEN_OFF is sent.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a `wait=1` reset waits: the device leaves USB, enumerates again, the daemon
 /// reopens it (retrying every `POLL_INTERVAL`) and redraws the full frame (~1.25 s).

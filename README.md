@@ -203,7 +203,7 @@ curl -H 'Content-Type: application/json' -d '{"level": 30}' http://127.0.0.1:852
 curl -s http://127.0.0.1:8523/framebuffer -o screen.png
 ```
 
-A full redraw takes 1.25 s; a 100×20 px text field takes about 16 ms. Only changed pixels are sent.
+A full redraw takes about 1.27 s; a 100×20 px text field about 36 ms: 16 ms of transfer and a 10 ms pause after the header and after the pixels ([docs/DESIGN.md §3.3](docs/DESIGN.md#33-properties-relevant-to-the-design) item 10). Only changed pixels are sent.
 
 ## Tests
 

@@ -4,6 +4,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
@@ -65,6 +67,24 @@ impl Port {
         for piece in data.chunks(chunk) {
             self.file.write_all(piece)?;
         }
+        Ok(())
+    }
+
+    /// Writes all of `data`, waits until the driver has handed it to the device, then
+    /// pauses for `gap`, so the device sees a quiet line after every batch.
+    pub fn send(&mut self, data: &[u8], gap: Duration) -> io::Result<()> {
+        self.file.write_all(data)?;
+        self.drain()?;
+        thread::sleep(gap);
+        Ok(())
+    }
+
+    /// As `send`, with `data` written in pieces of at most `chunk` bytes; the pause
+    /// follows the last piece only.
+    pub fn send_chunked(&mut self, data: &[u8], chunk: usize, gap: Duration) -> io::Result<()> {
+        self.write_chunked(data, chunk)?;
+        self.drain()?;
+        thread::sleep(gap);
         Ok(())
     }
 
