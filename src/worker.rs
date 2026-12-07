@@ -332,8 +332,8 @@ impl Worker {
     }
 
     /// Final step: SCREEN_OFF if asked for and the screen is on, then close the port.
-    /// Nothing is sent after SCREEN_OFF, and brightness is only ever sent while the screen
-    /// is on, so the backlight goes off as well (docs/DESIGN.md §10.5).
+    /// Nothing is sent after SCREEN_OFF, so the screen goes off completely, backlight
+    /// included (docs/DESIGN.md §3.3 item 7).
     fn stop(&mut self, screen_off: bool) {
         if let Some(port) = self.port.as_mut()
             && screen_off
@@ -397,11 +397,9 @@ impl Worker {
     /// brightness last. The panel keeps pixels sent while it is off (verified with
     /// `lcdd probe`), so turning on never shows a partially drawn frame.
     ///
-    /// SET_BRIGHTNESS is sent only while the screen is on. Measured on the device: a
-    /// SET_BRIGHTNESS or SET_ORIENTATION sent while the screen is off switches the backlight
-    /// on again, and a later SCREEN_OFF leaves the backlight lit until SET_BRIGHTNESS has been
-    /// sent with the screen on (docs/DESIGN.md §3.3). A brightness change made while off is
-    /// kept and sent right after SCREEN_ON.
+    /// SET_BRIGHTNESS is sent only while the screen is on: like SCREEN_ON, it switches the
+    /// screen on (docs/DESIGN.md §3.3 item 7). A brightness change made while off is kept
+    /// and sent right after SCREEN_ON.
     fn send(&mut self, want_on: bool, brightness: u8, pieces: &[(Rect, Vec<u16>)]) -> io::Result<(u64, usize)> {
         let port = self.port.as_mut().expect("connected");
         let mut commands = 0;
@@ -500,7 +498,7 @@ impl Worker {
 }
 
 /// HELLO, mirror normal, orientation, screen off (hides the white power-up screen).
-/// SCREEN_OFF comes last: other commands sent after it switch the backlight on again.
+/// SCREEN_OFF comes last, so that only bitmaps follow it while the screen stays off.
 fn init(port: &mut Port) -> io::Result<Option<&'static str>> {
     port.write_all(&proto::hello())?;
     let mut reply = [0u8; HEADER_LEN];

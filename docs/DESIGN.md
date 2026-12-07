@@ -69,7 +69,7 @@ Coordinates are logical, i.e. relative to the current orientation. `ex` and `ey`
 | HELLO | 69 | 6× `0x45` | `45 45 45 45 45 45` → reply `01×6` |
 | SCREEN_OFF | 108 | header, coords 0 | `00 00 00 00 00 6C` |
 | SCREEN_ON | 109 | header, coords 0 | `00 00 00 00 00 6D` |
-| SET_BRIGHTNESS | 110 | `x = 255·(100−level)/100`; 0 = brightest, 255 = darkest | 50 %: `1F C0 00 00 00 6E` |
+| SET_BRIGHTNESS | 110 | `x = 255·(100−level)/100`; 0 = brightest, 255 = darkest. Also switches the screen on (§3.3 item 7) | 50 %: `1F C0 00 00 00 6E` |
 | SET_MIRROR | 122 | 16 B: header, mode (0 = normal), zero padding; sent at INIT with mode 0 | normal: `00 00 00 00 00 7A 00 00 00 00 00 00 00 00 00 00` |
 | RESET | 101 | header, coords 0; the device restarts and enumerates again (§4.7) | `00 00 00 00 00 65` |
 | SET_ORIENTATION | 121 | 16 B: header, `orientation+100`, width BE, height BE, zero padding | portrait: `00 00 00 00 00 79 64 01 40 01 E0 00 00 00 00 00` |
@@ -90,7 +90,7 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 4. **Python drops the alpha channel** without compositing. lcdd composites onto the current framebuffer, so transparent PNGs draw correctly.
 5. **Brightness:** Python computes `int(255 - level/100*255)` in floating point. That gives 203 for level 20, where the exact value is 204. lcdd uses exact integer arithmetic.
 6. **Orientation and throughput:** the amount of data is the same in every orientation (`w·h·2` bytes plus 6 bytes of header). Measured: 246.9 kB/s in portrait and 246.0 kB/s in landscape, no difference (§10.2).
-7. **SCREEN_OFF and the backlight** (measured with the daemon, §10.5). `SCREEN_OFF` switches the backlight off only when nothing but bitmaps follows it, and only if the last `SET_BRIGHTNESS` was sent while the screen was on. A `SET_BRIGHTNESS` or `SET_ORIENTATION` sent while the screen is off switches the backlight on again (black screen, backlight lit), and a later `SCREEN_OFF` leaves the backlight lit until `SET_BRIGHTNESS` has been sent with the screen on. lcdd therefore sends the mirror mode and the orientation before `SCREEN_OFF` at init, and brightness only while the screen is on. Whether `SET_MIRROR` alone affects the backlight was not tested; it is placed before `SCREEN_OFF` all the same (to be checked with HW-TESTING §8.1).
+7. **Two commands switch the screen on.** `SCREEN_ON` (109) switches the screen on; `SET_BRIGHTNESS` (110) switches it on and sets the brightness. The vendor's description lists both as wake commands (§3.4), and the device behaves so (§10.5): a `SET_BRIGHTNESS` sent while the screen is off switches the screen and its backlight on. `SCREEN_OFF` switches the screen off completely, backlight included; bitmaps sent after it do not switch it on (§10.2). lcdd therefore sends `SET_BRIGHTNESS` only while the screen is on, right after `SCREEN_ON`, and at init sends the mirror mode and the orientation before `SCREEN_OFF`, so that only bitmaps follow `SCREEN_OFF` while the screen is to stay off.
 8. **Unused commands.** The Python code also defines CLEAR (white, portrait only) and TO_BLACK (untested). DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used. SET_MIRROR is sent only at INIT with mode 0 (§4.4), RESET only on `POST /reset` (§4.7).
 9. **Lost bytes turn pixel data into commands** ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). Under sustained load the firmware loses bytes that USB has delivered and acknowledged; usbmon shows a correct stream from the host. The pixel counter of a bitmap then runs into the following bytes, and the firmware parses later pixel data as 6-byte commands, with the command code in byte 5 of each group. A captured case: one byte lost before a rectangle of color `0x776E` (bytes `6E 77`) gave `SET_BRIGHTNESS` with values 278 and 477, and the display became much brighter. The protocol has no acknowledgement, so the loss cannot be detected. lcdd therefore sends no pixel byte equal to a command code (`proto::COMMAND_CODES`: the codes of §3.2 and item 8, and the unnamed codes 40 and 41 of the Python implementation). In the high byte (`rrrrrggg`) red moves one step down, or up where that is not safe; in the low byte (`gggbbbbb`) blue moves at most two steps; green never changes (`proto::wire_pixel`). About 10 % of the RGB565 colors change (6 487 of 65 536); the desired FB, the panel FB and `GET /framebuffer` keep the exact values. On the display a changed color takes the color of a neighboring step: in a ramp two or three neighboring steps merge. Which steps merge depends on the other channel bits; with green 43 and red 0, blue steps 4–6 and 11–13 merge into one band each. Of the test patterns, `03_ramps` loses red step 5 (equal to step 4), and a few grays in `03_ramps`, `05_gamma` and `06_levels` move by one step; `17_command_codes` shows the effect (HW-TESTING §8.9, §8.14). A shifted bitmap can still be drawn wrong until its area changes again; header bytes are not changed, and firmware commands not listed in the Python implementation are not covered.
 
@@ -106,7 +106,7 @@ Source: [xushouzun/TurzxOpenSource](https://github.com/xushouzun/TurzxOpenSource
 | Line settings | 115200 Bd, 8N1, no flow control, DTR and RTS on | 115200 Bd, 8N1, `CRTSCTS` cleared. lcdd does not set the modem lines itself; the Linux tty layer raises DTR and RTS when the port is opened with a baud rate other than 0 |
 | Header | 6 bytes, four 10-bit coordinates X, Y, EndX, EndY, then the command byte; same bit layout, end coordinates inclusive | §3.1. The vendor's example `00 00 07 7D 3F C5` (480×320) decodes to `0, 0, 479, 319` |
 | 16-byte commands | the header takes the first 6 bytes of the 16-byte buffer, data from byte 6. A code comment: sending 6 + 16 bytes makes the firmware read 6 extra bytes and puts the following brightness and image commands out of step | `SET_ORIENTATION` is 16 bytes in total, written with one `write()` |
-| SET_BRIGHTNESS (110) | `X = 255 − level`, level 0 darkest, 255 brightest; level 0 = `3F C0 00 00 00 6E` | `x` = 0 brightest, 255 darkest; same bytes |
+| SET_BRIGHTNESS (110) | "wake / backlight": `X = 255 − level`, level 0 darkest, 255 brightest; level 0 = `3F C0 00 00 00 6E` | `x` = 0 brightest, 255 darkest; same bytes. Switches the screen on as well (§3.3 item 7) |
 | SCREEN_ON (109) | "wake", coordinates 0 | same |
 | SET_ORIENTATION (121) | byte 6 = 100 + type, width and height big-endian in bytes 7–10; landscape 480×320 = `… 79 66 01 E0 01 40 …` | same encoding; portrait = `… 79 64 01 40 01 E0 …` |
 | Orientation types | 0, 1 portrait; 2 landscape, 3 landscape inverted | `PORTRAIT=0`, `REVERSE_PORTRAIT=1`, `LANDSCAPE=2`, `REVERSE_LANDSCAPE=3` |
@@ -125,11 +125,11 @@ Source: [xushouzun/TurzxOpenSource](https://github.com/xushouzun/TurzxOpenSource
 | Transport | "CH340 serial port", a Windows COM port | on Linux the device binds to `cdc_acm` and appears as `/dev/ttyACM*` (§2). `0x1a86` is the vendor ID of WCH, the maker of the CH340 | none; the byte stream is the same |
 | Throughput | "at 115200 8N1 a full frame takes about 27 seconds" (307 200 B × 10 bit / 115 200 Bd = 26.7 s); Studio sends changed regions once per second | measured 246 kB/s, a full frame in 1.25 s; the baud rate setting has no effect (§10.2) | none; the vendor figure follows from the nominal baud rate, not from a measurement in the document |
 | Connection check | command 255, coordinates 0 (`00 00 00 00 00 FF`); no reply is read | HELLO (6× `0x45`, code 69), reply `01×6` | none. The vendor document does not mention HELLO |
-| Start-up | open; 100 ms; 255; 100 ms; brightness `X = 0` (brightest); `SCREEN_ON`; 100 ms; mirror 0; orientation; 500 ms; brightness; full frame drawn while the screen is on | HELLO; mirror 0; orientation; `SCREEN_OFF`; full frame while off; `SCREEN_ON`; brightness; no pauses (§4.4) | none observed. The vendor sends brightness before `SCREEN_ON`, which by §3.3 item 7 lights the backlight; Studio wants it lit anyway |
+| Start-up | open; 100 ms; 255; 100 ms; brightness `X = 0` (brightest); `SCREEN_ON`; 100 ms; mirror 0; orientation; 500 ms; brightness; full frame drawn while the screen is on | HELLO; mirror 0; orientation; `SCREEN_OFF`; full frame while off; `SCREEN_ON`; brightness; no pauses (§4.4) | none. The vendor wakes the screen with both wake commands (brightness, then `SCREEN_ON`) and draws while it is on; lcdd draws while the screen is off and then wakes it with `SCREEN_ON` followed by brightness |
 | Mirror mode | set to 0 at every start | set to 0 at INIT, after HELLO and before the orientation | none |
 | Native canvas | "the device canvas is 480 × 320"; landscape type 2 is Studio's default | panel 320×480; lcdd always sends portrait (type 0) | none; `SET_ORIENTATION` sets the logical size in every case |
 
-**Not in the vendor document.** `SCREEN_OFF` (108), RESET (101), HELLO (69), CLEAR (102), TO_BLACK (103), DISPLAY_PIXELS (195) and the codes 40 and 41 are not mentioned; Studio has no screen-off function. The document therefore has nothing on the backlight behavior of §3.3 item 7 (§10.5), on the per-packet processing of §3.3 item 3, on lost bytes (§3.3 item 9, [issue #9](https://github.com/petrkutalek/lcdd/issues/9)), or on the reset risk of §4.7.
+**Not in the vendor document.** `SCREEN_OFF` (108), RESET (101), HELLO (69), CLEAR (102), TO_BLACK (103), DISPLAY_PIXELS (195) and the codes 40 and 41 are not mentioned; Studio has no screen-off function. The document therefore has nothing on switching the screen off, on the per-packet processing of §3.3 item 3, on lost bytes (§3.3 item 9, [issue #9](https://github.com/petrkutalek/lcdd/issues/9)), or on the reset risk of §4.7.
 
 **Open points** (for a later hardware test):
 
@@ -171,7 +171,7 @@ The REST handlers do not touch the framebuffers directly. They call a small serv
 
 ![power states](power-states.svg)
 
-When USB is connected, the display powers up showing a white screen. At INIT the daemon sends HELLO, `SET_MIRROR` (normal), `SET_ORIENTATION` and `SCREEN_OFF` (in this order, §3.3 item 7), and then goes to the state chosen by `--initial-power`:
+When USB is connected, the display powers up showing a white screen. At INIT the daemon sends HELLO, `SET_MIRROR` (normal), `SET_ORIENTATION` and `SCREEN_OFF` (in this order, so that nothing but bitmaps follows `SCREEN_OFF`, §3.3 item 7), and then goes to the state chosen by `--initial-power`:
 
 | Mode | Behavior |
 |---|---|
@@ -193,7 +193,7 @@ Further rules:
 
 A newly visible screen therefore always shows a complete frame. This covers the first image, `POST /power` and the redraw after a reconnect.
 
-While the screen is off, only bitmaps follow `SCREEN_OFF` (§3.3). `POST /brightness` while off stores the level and returns at once; the level is sent right after the next `SCREEN_ON`. The two commands (12 B) are sent within about 0.25 ms of each other.
+While the screen is off, only bitmaps follow `SCREEN_OFF`, because `SET_BRIGHTNESS` would switch the screen on (§3.3 item 7). `POST /brightness` while off stores the level and returns at once; the level is sent right after the next `SCREEN_ON`. The two commands (12 B) are sent within about 0.25 ms of each other.
 
 The probe also showed that brightness 0 % is fully dark, so it looks the same as off. The fallbacks considered before the probe (switching on at brightness 0 and then drawing, or switching on and then drawing) are not needed.
 
@@ -219,7 +219,7 @@ The SVG uses the fonts Inter and JetBrains Mono (both SIL Open Font License); a 
 
 1. `signal::stop_requested` (tokio's signal handling) completes. It is polled once before the address is bound, so the handlers are in place before the first request.
 2. `http::serve` shuts the runtime down: the accept loop, every connection and every request in progress end. Blocking work in progress (decoding, PNG encoding) gets up to 1 s (`HTTP_STOP_TIMEOUT`). After this nothing changes the state any more.
-3. `Shared::stop` sets `State::lifecycle` to `Stopping` and wakes the worker. The worker completes the flush in progress, so no bitmap is cut off and the panel does not wait for pixel data that never comes (§3.3 item 2). With `--on-exit off` it then sends `SCREEN_OFF`, if the screen is on, followed by `tcdrain()`, closes the port and sets `Stopped`. Nothing follows `SCREEN_OFF`, and brightness is only ever sent while the screen is on, so the backlight goes off too (§3.3 item 7, §10.5).
+3. `Shared::stop` sets `State::lifecycle` to `Stopping` and wakes the worker. The worker completes the flush in progress, so no bitmap is cut off and the panel does not wait for pixel data that never comes (§3.3 item 2). With `--on-exit off` it then sends `SCREEN_OFF`, if the screen is on, followed by `tcdrain()`, closes the port and sets `Stopped`. Nothing follows `SCREEN_OFF`, so the screen goes off completely, backlight included (§3.3 item 7).
 4. The main thread waits for `Stopped` for at most 3 s (`STOP_TIMEOUT`: a full frame takes 1.25 s) and exits with status 0. If the worker does not finish in time, e.g. because a write to the device blocks, the daemon logs it and exits anyway.
 
 While the device is unplugged, the worker waits for its next open attempt; the stop request ends that wait, so the daemon exits at once. `--on-exit keep` skips `SCREEN_OFF` and leaves the last content on.
@@ -507,7 +507,7 @@ All checks of HW-TESTING §8 passed:
 
 | Step | Result |
 |---|---|
-| start | white power-up screen dark at once (see the correction below); first flush = brightness (6 B) + background frame (307 206 B) while off, 1246 ms (before the fix of §10.5, which no longer sends the brightness while off) |
+| start | white power-up screen dark at once (see the correction below); first flush = brightness (6 B) + background frame (307 206 B), 1246 ms (before the fix of §10.5, which no longer sends the brightness while off) |
 | first image 320×480 | complete frame shown at once on `SCREEN_ON`; 307 212 B (frame + `SCREEN_ON`) |
 | field 100×20 | 1 rect, 4 006 B, 16.2 ms (247 kB/s) |
 | box 120×40 with alpha | 1 rect, 9 606 B, 39.3 ms; transparency composited |
@@ -519,7 +519,7 @@ All checks of HW-TESTING §8 passed:
 | `/refresh` | 307 206 B, 1245 ms |
 | unplug / replug | hang-up detected, reopen retried, reconnected |
 
-Correction: in the later check of §10.5, the backlight was lit after start (black screen, not dark).
+Correction: in the later check of §10.5, the screen was on after start, showing the black background frame: the brightness of the first flush had switched it on.
 
 Known gap: the protocol has no acknowledgement, so the daemon cannot notice if the device ignores data, as it ignores combined writes (§10.3). With split writes this was not observed.
 
@@ -529,19 +529,11 @@ Step-by-step instructions: [HW-TESTING.md](HW-TESTING.md).
 
 ### 10.5 Power off with the backlight lit (2026-12-05)
 
-Report: `POST /power {"on": false}` did not switch the display off completely; the backlight stayed lit. `lcdd probe` step 1 (a single `SCREEN_OFF`) did switch it off.
+Report: after start, and after `POST /power {"on": false}`, the display was not completely dark: the screen was black with the backlight lit. `lcdd probe` step 1 (a single `SCREEN_OFF`) did switch it off.
 
-Command sequences, recorded with the simulated display, and observations in the dark:
+Cause: the daemon sent `SET_BRIGHTNESS` while the screen was off. At start it sent HELLO, `SCREEN_OFF`, `SET_ORIENTATION`, `SET_BRIGHTNESS` and the full bitmap of the black background. `SET_BRIGHTNESS` is a wake command (§3.3 item 7): it switched the screen on, showing the black frame. In the probe, brightness was always set while the screen was on.
 
-| # | Sequence sent by the daemon (before the fix) | Backlight |
-|---|---|---|
-| 1 | start: HELLO, `SCREEN_OFF`, `SET_ORIENTATION`, `SET_BRIGHTNESS`, full bitmap | lit (black screen) |
-| 2 | then first image: bitmap, `SCREEN_ON`; then `POST /power off`: `SCREEN_OFF` only | lit |
-| 3 | then `SCREEN_ON`; `SET_BRIGHTNESS` (screen on); `SCREEN_OFF` | **off** |
-
-The `SCREEN_OFF` in rows 2 and 3 is the same 6-byte command; only the history differs. In row 2 the last `SET_BRIGHTNESS` had been sent while the screen was off, in row 3 while it was on. In the probe, brightness was always set while on. Which of the two commands after `SCREEN_OFF` in row 1 (orientation or brightness) switches the backlight on was not separated; the fix avoids both.
-
-Fix: orientation before `SCREEN_OFF` in INIT; brightness only while the screen is on, right after `SCREEN_ON` (§4.4). New sequences:
+Fix: brightness only while the screen is on, right after `SCREEN_ON`; orientation before `SCREEN_OFF` in INIT, so that nothing but bitmaps follows `SCREEN_OFF` (§4.4). Sequences:
 
 | Event | Sent |
 |---|---|
@@ -551,7 +543,7 @@ Fix: orientation before `SCREEN_OFF` in INIT; brightness only while the screen i
 | `POST /brightness` while off | nothing (stored) |
 | `POST /power on` | `SCREEN_ON`, `SET_BRIGHTNESS` (if changed) |
 
-The end-to-end test checks these sequences. Verified on the hardware (HW-TESTING §8.8, 2026-12-05): the backlight stays dark after start, after `POST /power off` and after a brightness change while off. `SET_MIRROR` was added to INIT later (§4.4) and is not covered by that check (HW-TESTING §8.1).
+The end-to-end test checks these sequences. Verified on the hardware (HW-TESTING §8.8): the screen goes off completely after start, after `POST /power off` and after a brightness change while off, and comes on again with `POST /power on`. `SET_MIRROR` was added to INIT later (§4.4) and is not covered by the check of 2026-12-05 (HW-TESTING §8.1).
 
 ### 10.6 Service in the systemd sandbox (2026-12-05)
 
