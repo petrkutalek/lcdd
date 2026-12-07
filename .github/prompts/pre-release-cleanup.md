@@ -2,15 +2,7 @@
 
 Instructions for an LLM agent that prepares the repository for a release.
 
-## General rules (apply to every task in this repository)
-
-- Write every artifact in English: code, comments, commit messages, branch names, PR titles and descriptions, documentation.
-- Never change the version yourself: `Cargo.toml` `version`, `Cargo.lock`, version headings in `CHANGELOG.md`, `.TH` lines in the man pages. New entries go under `## Unreleased`.
-- Make each change on its own new branch, started from the latest `origin/main`. Open a **draft** pull request for it and assign it to `petrkutalek`. Do not merge it and do not mark it ready for review.
-- Any test or tool that makes HTTP calls must reuse one persistent connection (HTTP/1.1 keep-alive):
-  - Python: one `http.client.HTTPConnection`, or one session object inside a `with` block, for all requests. Never open a new connection per request.
-  - Shell: `curl` keeps the connection only within one invocation, so make several requests in one call (several URLs, or `--next`) instead of one `curl` per request.
-- Python: comments in English on the line above the statement, never inline after it; use context managers (`with`); scripts must run with `uv run` (PEP 723 inline metadata if they need dependencies); standard library only unless there is no alternative.
+The general rules in [`CLAUDE.md`](../../CLAUDE.md) apply as well.
 
 ## Task
 
@@ -26,7 +18,7 @@ Read every file before you edit anything: `src/**`, `src/bin/lcdd-mcp/**`, `buil
 - Safe: no new `unsafe`; no `unwrap`/`expect` on paths that can fail at runtime unless an invariant guarantees success, in which case a comment names the invariant; explicit integer conversions; no silently ignored errors.
 - Reasonably minimal: remove dead code, unused items, duplicate helpers, redundant clones and casts, and outdated or wrong comments. Add no dependencies.
 - Do not change public behavior: the same CLI, HTTP API, MCP tools, wire protocol, timing and output formats. If a fix would need a behavior change, leave the code as it is and list the issue in the PR description under "Not changed".
-- Python in `tests/` and `tools/`, and shell scripts: the same rules, plus the general rules above.
+- Python in `tests/` and `tools/`, and shell scripts: the same rules, plus the general rules in `CLAUDE.md`.
 
 ### 3. Documentation consistent with the code
 
@@ -49,28 +41,16 @@ Read every file before you edit anything: `src/**`, `src/bin/lcdd-mcp/**`, `buil
 
 ### 6. Verification (all of these must pass before you push)
 
-The same checks as `.github/workflows/ci.yml`:
-
-```bash
-cargo fmt --check
-cargo clippy --locked --all-targets --features hw-tests -- -D warnings
-cargo test --locked --release
-mandoc -T lint -W warning contrib/man/lcdd.8 contrib/man/lcdd-mcp.1
-bash tests/completion.sh
-cargo build --locked --release
-uv run tests/e2e.py target/release/lcdd
-```
-
-Also compare the `--help` output of both binaries with the man pages and completions.
+Run the checks listed in `CLAUDE.md`. Also compare the `--help` output of both binaries with the man pages and completions.
 
 ### 7. Pull request
 
 - Branch: `cleanup/pre-release-<short-topic>` from the latest `origin/main`.
 - Split the work into commits by area (code, docs, man/completion), with clear imperative commit messages.
-- Open a draft PR assigned to `petrkutalek`. With the GitHub REST API: `POST repos/{owner}/{repo}/pulls` with `draft=true`, then `POST repos/{owner}/{repo}/issues/{number}/assignees` with `assignees[]=petrkutalek`.
+- Open a draft PR assigned to `petrkutalek` (see `CLAUDE.md`).
 - Description:
   - **Summary**: what kind of inconsistencies were fixed.
   - **Changes**: one list per area (code, documentation, diagrams, man pages and completions, tests).
   - **Removed outdated content**: what was removed, and which references in code and docs were updated.
   - **Not changed**: issues found that would change behavior or architecture, each with a file and line.
-  - **Verification**: the commands from step 6 and their results.
+  - **Verification**: the checks from step 6 and their results.
