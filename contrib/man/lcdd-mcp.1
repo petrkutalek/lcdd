@@ -1,5 +1,5 @@
 .\" Man page for lcdd-mcp. Check with: mandoc -T lint lcdd-mcp.1
-.TH LCDD\-MCP 1 2026-12-07 "lcdd 2.1.1" "User Commands"
+.TH LCDD\-MCP 1 2026-12-07 "lcdd 2.2.0" "User Commands"
 .SH NAME
 lcdd\-mcp \- MCP server that forwards tool calls to the lcdd daemon
 .SH SYNOPSIS
@@ -18,6 +18,8 @@ is an MCP (Model Context Protocol) server for the display driven by
 It reads newline-delimited JSON-RPC 2.0 messages from standard input, writes one
 response per line to standard output and forwards each tool call to the REST
 API of the daemon.
+All configuration comes from the command line; it reads no configuration file
+and no environment variables.
 Log messages go to standard error.
 .PP
 An MCP client (Claude, GitHub Copilot or an in-house client) starts it as a

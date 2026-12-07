@@ -2,10 +2,12 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
-## Unreleased
+## 2.2.0 – 2026-12-07
 
 - `contrib/arch/PKGBUILD`: Arch Linux package for x86_64, built with `makepkg` from the latest release tag of the GitHub repository (highest `vX.Y.Z`, set as `pkgver`); the tag must have a good OpenPGP signature by a key in `validpgpkeys`, whose public keys are in `contrib/arch/keys/pgp/`. It installs the binaries to `/usr/bin`, the man pages, the bash completions and the unit file with `/usr/bin/lcdd`, the group `uucp` and access from `localhost` only (device and subnet are set in a drop-in); `--version` shows the commit hash of the tag. `contrib/arch/Makefile` has targets to build, install, write `.SRCINFO`, run `namcap` and clean up.
 - The unit `contrib/lcdd.service` no longer passes `--initial-power splash`, which is the default.
+- `tools/retention_exercise.sh` sends all fills on one keep-alive HTTP connection (bash `/dev/tcp`) and no longer needs `curl`; its options and output are unchanged. The end-to-end test also reuses one connection for its requests.
+- Code and documentation cleanup without a change in behavior: constants grouped by subsystem and every item documented; the Python example in `docs/API.md` keeps one connection, as its §2.1 advises; `docs/openapi.yaml` lists `stats.resets` as required (the daemon always sends it); README release steps name every file that carries the version and the test commands match CI; DESIGN §4.2 names the reset and stop as worker wake-ups and §12 lists the unit and the Arch package; corrected diagrams (`architecture.svg`: reset and refresh flags; `power-states.svg`: the state names of `GET /status`, reset).
 
 ## 2.1.1 – 2026-12-07
 

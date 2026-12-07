@@ -2,7 +2,7 @@
 
 This document is self-contained. It describes the HTTP API of `lcdd`, a daemon that drives a 3.5" USB LCD (320×480 pixels). Give it to a developer or an LLM that writes a client for the display. A machine-readable version of the same API is in [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
-API version: lcdd 2.1.1.
+API version: lcdd 2.2.0.
 
 ## 1. Essentials
 
@@ -305,34 +305,44 @@ from PIL import Image, ImageDraw, ImageFont
 HOST, PORT = "127.0.0.1", 8523
 
 
-def call(method, path, body=b"", content_type=None):
+def call(conn, method, path, body=b"", content_type=None):
     headers = {"Content-Type": content_type} if content_type else {}
-    with contextlib.closing(http.client.HTTPConnection(HOST, PORT, timeout=10)) as conn:
-        conn.request(method, path, body=body, headers=headers)
-        resp = conn.getresponse()
-        data = resp.read()
+    for attempt in range(2):
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            break
+        except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+            # the daemon closed the idle connection (§2.1): send once more on a new one
+            conn.close()
+            if attempt:
+                raise
     if resp.status not in (200, 202):
         raise RuntimeError(f"{method} {path}: HTTP {resp.status}: {data.decode(errors='replace')}")
     return json.loads(data) if resp.getheader("Content-Type") == "application/json" else data
 
 
-def draw_png(x, y, img):
+def draw_png(conn, x, y, img):
     with io.BytesIO() as buf:
         img.save(buf, "PNG")
         png = buf.getvalue()
     w, h = img.size
-    return call("POST", f"/image?x={x}&y={y}&w={w}&h={h}", png, "image/png")
+    return call(conn, "POST", f"/image?x={x}&y={y}&w={w}&h={h}", png, "image/png")
 
 
 def main():
-    call("POST", "/power", json.dumps({"on": True}).encode(), "application/json")
     font = ImageFont.load_default(size=40)
-    while True:
-        img = Image.new("RGB", (320, 60), (0, 51, 102))
-        ImageDraw.Draw(img).text((160, 30), time.strftime("%H:%M:%S"), font=font, fill=(255, 255, 255), anchor="mm")
-        # only the changed digits are sent to the device
-        draw_png(0, 0, img)
-        time.sleep(1)
+    # one connection for all requests, closed on exit
+    with contextlib.closing(http.client.HTTPConnection(HOST, PORT, timeout=10)) as conn:
+        call(conn, "POST", "/power", json.dumps({"on": True}).encode(), "application/json")
+        while True:
+            img = Image.new("RGB", (320, 60), (0, 51, 102))
+            draw = ImageDraw.Draw(img)
+            draw.text((160, 30), time.strftime("%H:%M:%S"), font=font, fill=(255, 255, 255), anchor="mm")
+            # only the changed digits are sent to the device
+            draw_png(conn, 0, 0, img)
+            time.sleep(1)
 
 
 if __name__ == "__main__":

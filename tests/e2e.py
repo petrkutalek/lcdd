@@ -208,13 +208,43 @@ class FakeDisplay:
         return ev
 
 
+class Client:
+    """One keep-alive HTTP/1.1 connection to the daemon under test, for all requests.
+
+    The daemon closes it after 10 s without a request, after some error responses and
+    when a test starts a new daemon; a request that finds it closed is sent once more on
+    a new connection. Every request of the API can be repeated without harm."""
+
+    def __init__(self):
+        self.conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+
+    def close(self):
+        self.conn.close()
+
+    def request(self, method, path, body=None, headers=None):
+        for attempt in range(2):
+            try:
+                self.conn.request(method, path, body=body, headers=headers or {})
+                r = self.conn.getresponse()
+                data = r.read()
+                break
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                self.conn.close()
+                if attempt:
+                    raise
+            except BaseException:
+                # e.g. a timeout or a refused connection: the next request starts afresh
+                self.conn.close()
+                raise
+        ctype = r.getheader("Content-Type", "")
+        return r.status, (json.loads(data) if ctype == "application/json" and data else data)
+
+
+CLIENT = Client()
+
+
 def request(method, path, body=None, headers=None):
-    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)) as c:
-        c.request(method, path, body=body, headers=headers or {})
-        r = c.getresponse()
-        data = r.read()
-    ctype = r.getheader("Content-Type", "")
-    return r.status, (json.loads(data) if ctype == "application/json" and data else data)
+    return CLIENT.request(method, path, body, headers)
 
 
 def raw_exchange(data, timeout=5):
@@ -294,7 +324,7 @@ check.failed = 0
 
 def main():
     binary = sys.argv[1]
-    with tempfile.TemporaryDirectory() as tmp:
+    with contextlib.closing(CLIENT), tempfile.TemporaryDirectory() as tmp:
         link = os.path.join(tmp, "lcd")
         fake = FakeDisplay(link)
         log = []
@@ -588,7 +618,9 @@ def http_limit_tests():
     check("pipelining: answers in order", r.count(b"HTTP/1.1 ") == 2
           and r.index(b"200 OK") < r.index(b"404 Not Found"), r[:120])
 
-    # connection limit: idle connections beyond the limit are closed at once
+    # connection limit: idle connections beyond the limit are closed at once; the test's
+    # own connection would take one of the slots
+    CLIENT.close()
     with contextlib.ExitStack() as idle:
         for _ in range(MAX_CONNECTIONS):
             idle.enter_context(socket.create_connection(("127.0.0.1", PORT), timeout=3))

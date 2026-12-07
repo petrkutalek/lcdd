@@ -160,6 +160,7 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Wraps the initial state.
     pub fn new(state: State) -> Shared {
         Shared { state: Mutex::new(state), cv: Condvar::new(), flushes: watch::Sender::new(FlushLog::default()) }
     }
@@ -206,6 +207,7 @@ impl Shared {
 /// How often the worker checks for the hang-up after RESET.
 const RESET_POLL: Duration = Duration::from_millis(20);
 
+/// The serial worker's own state: the port and what it last sent to the device.
 struct Worker {
     shared: Arc<Shared>,
     device: PathBuf,
@@ -378,6 +380,7 @@ impl Worker {
         self.disconnect(&reason);
     }
 
+    /// Whether the state asks for something the device does not have yet.
     fn has_work(&self, st: &State) -> bool {
         st.lifecycle != Lifecycle::Running
             || st.write_gen != st.flushed_gen
@@ -442,6 +445,7 @@ impl Worker {
         Ok((commands, bytes))
     }
 
+    /// Opens the port and runs INIT. Returns false if either fails; the caller retries.
     fn connect(&mut self) -> bool {
         let mut port = match Port::open(&self.device) {
             Ok(p) => p,
@@ -484,6 +488,7 @@ impl Worker {
         true
     }
 
+    /// Closes the port; what the panel shows, the power state and the brightness become unknown.
     fn disconnect(&mut self, reason: &str) {
         eprintln!("lcdd: {}: {reason}; reconnecting", self.device.display());
         self.port = None;

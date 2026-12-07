@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: lcdd HTTP API
-  version: 2.1.1
+  version: 2.2.0
   summary: Control a 320x480 USB LCD (3.5", portrait, RGB565).
   description: |
     lcdd drives a 3.5" USB LCD with 320 x 480 pixels in portrait orientation.
@@ -288,7 +288,7 @@ components:
             - type: "null"
     Stats:
       type: object
-      required: [flushes, commands, bytes, connects, last_flush]
+      required: [flushes, commands, bytes, connects, resets, last_flush]
       properties:
         flushes: { type: integer, minimum: 0 }
         commands: { type: integer, minimum: 0 }

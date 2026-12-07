@@ -171,10 +171,12 @@ fn set<T>(slot: &mut Option<T>, opt: &str, v: T) -> Result<(), String> {
     Ok(())
 }
 
+/// Value of `--brightness`: 0..=100.
 fn parse_brightness(v: &str) -> Result<u8, String> {
     v.parse::<u8>().ok().filter(|&b| b <= 100).ok_or_else(|| format!("--brightness: expected 0..100, got '{v}'"))
 }
 
+/// Value of `--background`: `RRGGBB`.
 fn parse_color(v: &str) -> Result<(u8, u8, u8), String> {
     parse_rgb(v).ok_or_else(|| format!("--background: expected RRGGBB, got '{v}'"))
 }

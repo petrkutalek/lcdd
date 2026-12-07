@@ -75,6 +75,7 @@ pub struct Service {
 }
 
 impl Service {
+    /// Service on the state shared with the serial worker.
     pub fn new(shared: Arc<Shared>) -> Service {
         Service { shared }
     }

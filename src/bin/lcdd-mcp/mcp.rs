@@ -86,10 +86,12 @@ pub fn handle(lcd: &dyn Lcd, msg: Value) -> Option<Value> {
     })
 }
 
+/// JSON-RPC error response.
 fn error_response(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
+/// Result of `initialize`: the negotiated protocol revision and the server's capabilities.
 fn initialize(params: &Value) -> Value {
     let requested = params["protocolVersion"].as_str().unwrap_or("");
     let version = if PROTOCOL_VERSIONS.contains(&requested) { requested } else { PROTOCOL_VERSIONS[0] };
@@ -105,6 +107,7 @@ fn initialize(params: &Value) -> Value {
     })
 }
 
+/// Schema properties `x`, `y`, `w`, `h` of a rectangle on the display.
 fn rect_props() -> Value {
     let (w, h) = DISPLAY;
     json!({
@@ -121,6 +124,7 @@ fn rect_props() -> Value {
     })
 }
 
+/// Schema property `wait`.
 fn wait_prop() -> Value {
     json!({
         "type": "boolean",
@@ -129,10 +133,12 @@ fn wait_prop() -> Value {
     })
 }
 
+/// Input schema: an object with exactly `props`, of which `required` must be given.
 fn object_schema(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
 }
 
+/// Result of `tools/list`.
 fn tool_definitions() -> Value {
     let (w, h) = DISPLAY;
     let read_only = json!({ "readOnlyHint": true });
@@ -210,26 +216,31 @@ fn tool_definitions() -> Value {
     ])
 }
 
+/// Arguments of `get_status` and `get_screenshot`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
 
+/// Arguments of `set_power`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PowerArgs {
     on: bool,
 }
 
+/// Arguments of `set_brightness`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrightnessArgs {
     level: u8,
 }
 
+/// Default of the `wait` argument.
 fn default_wait() -> bool {
     true
 }
 
+/// Arguments of `draw_image`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImageArgs {
@@ -242,6 +253,7 @@ struct ImageArgs {
     wait: bool,
 }
 
+/// Arguments of `fill_rect`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FillArgs {
@@ -254,6 +266,7 @@ struct FillArgs {
     wait: bool,
 }
 
+/// Arguments of `refresh`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RefreshArgs {
@@ -261,6 +274,7 @@ struct RefreshArgs {
     wait: bool,
 }
 
+/// Runs a `tools/call`. Only an unknown or missing tool name is a JSON-RPC error.
 fn tools_call(lcd: &dyn Lcd, params: &Value) -> Result<Value, (i64, String)> {
     let name = params["name"].as_str().ok_or((INVALID_PARAMS, "missing tool name".to_owned()))?;
     let args = match params.get("arguments") {
@@ -294,10 +308,12 @@ fn tools_call(lcd: &dyn Lcd, params: &Value) -> Result<Value, (i64, String)> {
     })
 }
 
+/// Tool arguments as `T`; the error is a message for the model.
 fn parse<T: DeserializeOwned>(args: Value) -> Result<T, String> {
     serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))
 }
 
+/// Tool result with `r` as JSON text, or the error message.
 fn as_text<T: Serialize>(r: Result<T, Error>) -> Result<Value, String> {
     let v = r.map_err(|e| e.to_string())?;
     // serializing our own plain structs cannot fail

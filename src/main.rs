@@ -51,8 +51,8 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(feature = "hw-tests")]
 /// Prefixes the error of a hardware tool with the device path.
+#[cfg(feature = "hw-tests")]
 fn with_device(device: &std::path::Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", device.display()))
 }

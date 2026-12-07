@@ -38,7 +38,7 @@ The technical analysis, protocol description and diagrams are in [docs/DESIGN.md
 
 ## Status
 
-Version 2.1.1, see [CHANGELOG.md](CHANGELOG.md). `lcdd --version` and `lcdd-mcp --version` print it.
+Version 2.2.0, see [CHANGELOG.md](CHANGELOG.md). `lcdd --version` and `lcdd-mcp --version` print it.
 
 | Part | State |
 |---|---|
@@ -67,13 +67,7 @@ The binaries are `target/release/lcdd` (daemon; with `hw-tests` also bench and p
 
 Every version tag (`v2.1.0`, …) builds a GitHub release with static binaries (musl, no runtime dependencies) for `amd64` (x86_64), `arm64` (AArch64, e.g. Raspberry Pi OS 64-bit) and `armv7` (32-bit ARM with hard float, e.g. Raspberry Pi OS 32-bit): `lcdd-VERSION-linux-ARCH.tar.gz` with `lcdd`, `lcdd-mcp`, the unit file, the man pages (`man/`) and the bash completions (`bash-completion/`), and a SHA-256 checksum. The workflow is [.github/workflows/release.yml](.github/workflows/release.yml); it also runs the lints, unit tests and the end-to-end test. These builds do not include `hw-tests`.
 
-To publish a release, set the version in `Cargo.toml` and in the `.TH` lines of both man pages (`cargo test` checks that they match), add its section to `CHANGELOG.md`, then:
-
-```bash
-git tag -s -m v2.1.0 v2.1.0 && git push origin v2.1.0
-```
-
-The tag is signed with OpenPGP (`-s`); the Arch package builds only signed tags (see [Signed release tags](#signed-release-tags)).
+To publish a release, set the version in `Cargo.toml` (and `Cargo.lock`), in the `.TH` lines of both man pages (`cargo test` checks that they match), in `info.version` of `docs/openapi.yaml`, in the API version of `docs/API.md` and in the [Status](#status) section above, and turn `## Unreleased` in `CHANGELOG.md` into the section of the version. Then sign and push the tag as described in [Signed release tags](#signed-release-tags); the release workflow refuses a tag that differs from the version in `Cargo.toml`.
 
 ### Install
 
@@ -97,7 +91,7 @@ Bash completions for both commands. They need the `bash-completion` package, whi
 sudo install -D -m 0644 -t /usr/local/share/bash-completion/completions contrib/bash-completion/lcdd contrib/bash-completion/lcdd-mcp
 ```
 
-They complete the options and their fixed values (`--initial-power` modes, `--brightness` steps, the default `--listen` and `--daemon` addresses), the subcommands `bench` and `probe`, and the device: with nothing typed, the existing `/dev/serial/by-path/*`, `/dev/serial/by-id/*` and `/dev/ttyACM*` names, otherwise file names. Names with `:`, such as by-path names, complete as one word. In a release archive the files are in `man/` and `bash-completion/`.
+They complete the options and their fixed values (`--initial-power` and `--on-exit` modes, `--brightness` steps, the default `--listen` and `--daemon` addresses), the subcommands `bench` and `probe`, and the device: with nothing typed, the existing `/dev/serial/by-path/*`, `/dev/serial/by-id/*` and `/dev/ttyACM*` names, otherwise file names. Names with `:`, such as by-path names, complete as one word. In a release archive the files are in `man/` and `bash-completion/`.
 
 ### Arch Linux
 
@@ -287,24 +281,34 @@ A full redraw takes 1.25 s; a 100×20 px text field takes about 16 ms. Only chan
 
 ## Tests
 
-```bash
-cargo test
-```
-
-Style and lints (formatting rules in `rustfmt.toml`):
+The checks of the CI workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Formatting rules are in `rustfmt.toml`:
 
 ```bash
-cargo fmt --check && cargo clippy --all-targets --features hw-tests
+cargo fmt --check
 ```
 
 ```bash
-cargo build --release && uv run tests/e2e.py target/release/lcdd
+cargo clippy --locked --all-targets --features hw-tests -- -D warnings
+```
+
+```bash
+cargo test --locked --release
 ```
 
 Man pages and bash completions (need `mandoc` and `bash-completion`):
 
 ```bash
-mandoc -T lint -W warning contrib/man/lcdd.8 contrib/man/lcdd-mcp.1 && bash tests/completion.sh
+mandoc -T lint -W warning contrib/man/lcdd.8 contrib/man/lcdd-mcp.1
+```
+
+```bash
+bash tests/completion.sh
+```
+
+End-to-end test:
+
+```bash
+cargo build --locked --release && uv run tests/e2e.py target/release/lcdd
 ```
 
 `tests/completion.sh` calls the completion functions with prepared command lines, without a terminal. `cargo test` checks that every option in `--help` appears in the man page and the completion of each binary, and that the man pages carry the crate version.

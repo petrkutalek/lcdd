@@ -31,7 +31,7 @@
 | `wait` timeout | **5 s** (full frame takes 1.25 s) |
 | Rectangle outside the display | `400` |
 | Image size ≠ `w`×`h` | `422`, no scaling |
-| `/image` completion | `wait=1` by default (answer after the data reached the device) |
+| Completion of drawing requests | `wait=1` by default (answer after the data reached the device, §6.1) |
 | MCP | only as a separate bridge `lcdd-mcp` (MCP over stdio ↔ the daemon's REST API); the daemon itself has no MCP code path and no `/mcp` endpoint (§11) |
 | Power after start | `--initial-power off\|on\|first-image\|splash`, default `splash` (the built-in splash screen is drawn while the screen is off, then the screen turns on) |
 | Power at exit | `--on-exit off\|keep`, default `off`: on `SIGTERM`/`SIGINT` the screen is switched off (§4.6) |
@@ -151,7 +151,7 @@ Whether a mirror mode set by another program survives a reset or a USB power cyc
 
 ### 4.2 Serial worker loop
 
-1. Wait on a `Condvar` until there is work: a new `write_gen`, a refresh, an invalid panel FB (after a (re)connect), or a power or brightness state that differs from what was last sent. While idle, check the port for hang-up once per second.
+1. Wait on a `Condvar` until there is work: a new `write_gen`, a refresh, a reset (§4.7), a stop request (§4.6), an invalid panel FB (after a (re)connect), or a power or brightness state that differs from what was last sent. While idle, check the port for hang-up once per second.
 2. Under the lock: note `write_gen`, the power state and the brightness, diff the desired FB against the panel FB, copy the pixels of the resulting rectangles (§5), unlock. The diff covers the whole screen (153 600 `u16` comparisons), so no dirty-region bookkeeping is needed. If the panel FB is invalid, every pixel counts as changed.
 3. Without the lock, send the flush in the order of §4.4: `SCREEN_OFF` if needed, the rectangles (pixel bytes that equal a command code replaced, §3.3 item 9), `tcdrain()`, `SCREEN_ON` and brightness if needed, `tcdrain()`. Bitmaps are sent whatever the power state; the panel keeps pixels sent while it is off. HTTP handlers are never blocked for the duration of a serial transfer.
 4. Update the panel FB, set `flushed_gen` to the noted `write_gen`, update the statistics and publish the flush in the flush log: a `tokio::sync::watch` channel holding the latest flushed generation and the reports of the last 16 flushes, each with the range of generations it carried. HTTP handlers waiting for a generation wake up and take the report of the flush that carried their change (§6.1). A write error instead marks the port as disconnected (§4.3).
@@ -691,7 +691,9 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `build.rs` | embeds the short git commit hash for `--version` (`LCDD_GIT_HASH`) | done |
 | `src/bench.rs` | benchmark (feature `hw-tests`) | done |
 | `src/probe.rs` | interactive hardware checks (feature `hw-tests`) | done |
-| `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp`, `POST /reset` with a simulated re-enumeration and the stop (`--on-exit`) | done |
+| `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp`, `POST /reset` with a simulated re-enumeration and the stop (`--on-exit`); one keep-alive connection for its requests | done |
+| `contrib/lcdd.service` | hardened systemd unit (README, systemd) | done, run on hardware (§10.6) |
+| `contrib/arch/` | Arch Linux package: `PKGBUILD` (latest signed release tag), `lcdd.install`, `Makefile`, signing keys in `keys/pgp/` | done |
 | `contrib/man/lcdd.8`, `contrib/man/lcdd-mcp.1` | man pages (man(7) macros) | done, `mandoc -T lint`; options and version checked by `cargo test` |
 | `contrib/bash-completion/lcdd`, `contrib/bash-completion/lcdd-mcp` | bash completions (need the `bash-completion` package) | done, `tests/completion.sh`; options checked by `cargo test` |
 | `tests/completion.sh` | test of the bash completions without a terminal | done |
@@ -700,10 +702,11 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `tools/anim.py` | animation over the HTTP API, shows the bytes sent per frame | done, tested against the simulated display |
 | `tools/testpat.py`, `assets/testpat_rgb565/` | panel test patterns (exact RGB565) and their generator | done |
 | `tools/codeshift.py`, `assets/testpat_rgb565/17_command_codes_320x480.png` | test pattern for the command code replacement (§3.3 item 9), standard library only | done, model checked against `proto::wire_pixel` |
-| `assets/retention/`, `tools/retention_exercise.sh` | checkerboards for the image retention test and the black/white clearing script (HW-TESTING §8.12) | done, script tested against the simulated display |
+| `assets/retention/`, `tools/retention_exercise.sh` | checkerboards for the image retention test and the black/white clearing script (HW-TESTING §8.12), bash only | done, script tested against the simulated display |
 | `docs/hero.png` | README picture: rendering of the module with the splash screen | done |
 | `docs/API.md`, `docs/openapi.yaml` | HTTP API reference for client authors and LLMs; OpenAPI 3.1 | done, validated |
 | `CHANGELOG.md` | release notes; the version is set in `Cargo.toml` | done |
 | `.github/workflows/ci.yml`, `.github/dependabot.yml` | lints and tests of pull requests (the amd64 job of the release); weekly dependency updates | done |
 | `.github/workflows/release.yml` | release on version tags: lints, tests, static binaries for amd64, arm64 and armv7, with man pages and bash completions in the archive | done, cross builds and e2e (amd64; arm64 and armv7 under qemu) checked locally |
+| `AGENTS.md`, `CLAUDE.md`, `.github/prompts/` | rules and task instructions for coding agents | – |
 | `rustfmt.toml` | code formatting (`cargo fmt`, line width 120) | – |

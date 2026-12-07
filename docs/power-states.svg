@@ -25,15 +25,15 @@
   <path class="ln" d="M69,200 L128,200"/>
 
   <rect class="off" x="470" y="50" width="220" height="60" rx="30"/>
-  <text x="580" y="76" text-anchor="middle" class="t">OFF_UNTIL_IMAGE</text>
+  <text x="580" y="76" text-anchor="middle" class="t">off-until-image</text>
   <text x="580" y="94" text-anchor="middle" class="s">screen off, waiting for /image or /fill</text>
 
   <rect class="off" x="470" y="300" width="220" height="60" rx="30"/>
-  <text x="580" y="326" text-anchor="middle" class="t">OFF</text>
+  <text x="580" y="326" text-anchor="middle" class="t">off</text>
   <text x="580" y="344" text-anchor="middle" class="s">screen off until POST /power on</text>
 
   <rect class="st" x="720" y="170" width="160" height="60" rx="30"/>
-  <text x="800" y="196" text-anchor="middle" class="t">ON</text>
+  <text x="800" y="196" text-anchor="middle" class="t">on</text>
   <text x="800" y="214" text-anchor="middle" class="s">changes flushed</text>
 
   <path class="ln" d="M330,178 L468,92"/>
@@ -44,7 +44,7 @@
   <text x="380" y="192" class="s">--initial-power on (background) / splash (splash screen)</text>
 
   <path class="ln" d="M690,80 L790,80 L800,168"/>
-  <text x="700" y="70" class="s">first drawing flushed, or /power on</text>
+  <text x="700" y="70" class="s">first drawing, or /power on</text>
   <path class="ln" d="M690,330 L790,330 L800,232"/>
   <text x="700" y="352" class="s">/power on</text>
   <path class="ln" d="M760,232 L692,312"/>
@@ -52,6 +52,6 @@
   <path class="ln" d="M580,112 L580,298"/>
   <text x="588" y="150" class="s">/power off</text>
 
-  <text x="20" y="372" class="s">reconnect: INIT, then back to the state before the disconnect (not to --initial-power).</text>
+  <text x="20" y="372" class="s">reconnect and POST /reset: INIT, then back to the state before (not to --initial-power); states as in GET /status "power".</text>
   <text x="20" y="390" class="s">"turn on" = draw the full frame while off, then SCREEN_ON and brightness (the device keeps bitmaps sent while off, lcdd probe step 2).</text>
 </svg>

@@ -65,14 +65,21 @@ expect _lcdd 'lcdd --background '
 expect _lcdd 'lcdd --brightness 10' 10 100
 expect _lcdd 'lcdd be' bench
 expect _lcdd 'lcdd bench --' --brightness
+expect _lcdd 'lcdd probe --' --brightness
 expect _lcdd 'lcdd probe --brightness 5 --'
+expect _lcdd 'lcdd probe --brightness 1' 10 100
 expect _lcdd 'lcdd bench --initial-power '
 expect _lcdd 'lcdd bench --on-exit '
+expect _lcdd 'lcdd bench --listen '
+expect _lcdd 'lcdd bench --background '
+expect _lcdd 'lcdd --version '
 expect _lcdd 'lcdd --help '
 expect _lcdd_mcp 'lcdd-mcp --' --daemon --help --version
 expect _lcdd_mcp 'lcdd-mcp --daemon ' '127.0.0.1:8523' '[::1]:8523'
 expect _lcdd_mcp 'lcdd-mcp --daemon 127.0.0.1:' 8523
 expect _lcdd_mcp 'lcdd-mcp --daemon 127.0.0.1:8523 '
+expect _lcdd_mcp 'lcdd-mcp --h' --help
+expect _lcdd_mcp 'lcdd-mcp --help '
 
 # device paths: file names, also with ':' as in /dev/serial/by-path/ names
 tmp=$(mktemp -d) || exit 2

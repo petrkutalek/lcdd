@@ -442,7 +442,7 @@ Each is the other with black and white swapped.
    | `-p SECONDS` | `2` | time each color is shown |
    | `-d MINUTES` | `30` | total duration; `0` runs until Ctrl-C |
 
-   Every fill changes all pixels and is a full redraw, about 1.25 s on the serial line, so a period below that has no effect. A failed request (daemon down, display unplugged: `503`) is reported and the script goes on. It prints the elapsed time every 30 cycles and a summary at the end or on Ctrl-C. It needs only `bash` and `curl`.
+   Every fill changes all pixels and is a full redraw, about 1.25 s on the serial line, so a period below that has no effect. A failed request (daemon down, display unplugged: `503`) is reported and the script goes on. It prints the elapsed time every 30 cycles and a summary at the end or on Ctrl-C. It needs only `bash` and sends all fills on one keep-alive connection.
 
 6. Check again with the 50 % gray fill from step 3. If a ghost remains, run step 5 again and note the total time until the gray is uniform.
 
