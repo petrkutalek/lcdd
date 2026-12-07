@@ -2,7 +2,7 @@
   <rect width="900" height="360" fill="#fff"/>
   <text x="20" y="26" font-size="16" font-weight="bold">Diff → rectangles (illustration, 1 cell = 1 pixel)</text>
   <defs>
-    <pattern id="g" width="12" height="12" patternUnits="userSpaceOnUse">
+    <pattern id="g" x="20" y="64" width="12" height="12" patternUnits="userSpaceOnUse">
       <path d="M12,0 L0,0 0,12" fill="none" stroke="#ddd" stroke-width="1"/>
     </pattern>
     <style>.c{fill:#d9534f}.lbl{font-size:12px;fill:#333}.r{fill:none;stroke:#2463a6;stroke-width:2}</style>
