@@ -40,14 +40,15 @@
   <text x="502" y="128" class="s">+ write_gen (u64)</text>
   <path class="ln" d="M450,110 L488,110"/>
 
-  <rect class="box" x="490" y="160" width="200" height="56" rx="6"/>
+  <rect class="box" x="490" y="160" width="200" height="72" rx="6"/>
   <text x="590" y="182" text-anchor="middle" class="t">control state</text>
   <text x="502" y="202" class="s">power, brightness (+ gen)</text>
+  <text x="502" y="220" class="s">refresh, reset flags (+ gen)</text>
   <path class="ln" d="M450,175 L488,185"/>
 
   <rect class="hot" x="290" y="260" width="400" height="190" rx="6"/>
   <text x="490" y="284" text-anchor="middle" class="t">Serial worker (1 thread, sole owner of the port)</text>
-  <text x="304" y="308" class="s">waits on Condvar (gen change / control change / reconnect)</text>
+  <text x="304" y="308" class="s">waits on Condvar (gen / control change, reconnect, stop)</text>
   <text x="304" y="330" class="s">a) under lock: note write_gen, power and brightness</text>
   <text x="304" y="352" class="s">b) diff(desired, panel) over the whole FB (153 600 u16 compares)</text>
   <text x="304" y="374" class="s">c) row spans → bands → column-gap split → merge (cost model)</text>
@@ -55,7 +56,7 @@
   <text x="304" y="418" class="s">e) [SCREEN_OFF], bitmaps, tcdrain(), [SCREEN_ON, brightness]</text>
   <text x="304" y="440" class="s">f) panel FB ← sent pixels; flushed_gen; publish flush log</text>
   <path class="ln dash" d="M590,140 L590,258"/>
-  <path class="ln dash" d="M640,216 L640,258"/>
+  <path class="ln dash" d="M640,232 L640,258"/>
 
   <rect class="hot" x="740" y="300" width="200" height="100" rx="6"/>
   <text x="840" y="322" text-anchor="middle" class="t">panel FB</text>

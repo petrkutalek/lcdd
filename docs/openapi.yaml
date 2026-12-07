@@ -288,7 +288,7 @@ components:
             - type: "null"
     Stats:
       type: object
-      required: [flushes, commands, bytes, connects, last_flush]
+      required: [flushes, commands, bytes, connects, resets, last_flush]
       properties:
         flushes: { type: integer, minimum: 0 }
         commands: { type: integer, minimum: 0 }
