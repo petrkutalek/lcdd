@@ -119,6 +119,71 @@ The firmware has no framing: it counts bytes. A command written into the middle 
 
 Reports in turing-smart-screen-python say that RESET (101) can leave some modules ignoring drawing until they are replugged (issue #562, PR #1138). lcdd never resets on its own. `POST /reset` sends RESET, waits up to 5 s for the device to leave USB, and the normal reconnect then runs INIT and redraws the full frame (DESIGN §4.7). Not yet tested on the module used for lcdd (HW-TESTING §8.15).
 
+## Cost of the workarounds
+
+None of the workarounds lowers the sustained throughput of about 246 kB/s (DESIGN §10.2). They cost time per bitmap (quirk 1), extra pixels for some rectangle sizes (quirk 2), and color accuracy for about 10 % of the colors (quirk 3). Time figures below convert bytes at 246 kB/s, i.e. 8.1 µs per pixel.
+
+| # | Workaround | Extra bytes | Extra time | Colors | Other |
+|---|---|---|---|---|---|
+| 1 | split writes | none | 0.056 ms per bitmap (≈ 14 B at 246 kB/s), included in `C` = 32 B | none | 1×1: 0.118 ms instead of 0.062 ms; full frame: 1 244 ms split, 1 257 ms combined |
+| 2 | `diff::drawable` | 10.9 % of all sizes grow; mean +130 px (median 117), max +478 px | mean +1.1 ms, max +3.9 ms per grown rectangle | none | the extra pixels already have their desired values |
+| 3 | `proto::wire_pixel` | none | CPU +35 µs per full frame (0.003 % of its 1.25 s transfer) | 59 049 of 65 536 colors (90.1 %) can be sent; 6 487 are sent one or two steps off | – |
+| 4 | power ordering | none | none | none | a brightness change while off takes effect at the next `SCREEN_ON` |
+| 5 | no acknowledgements | none | none | none | errors stay on the panel until the area changes or `POST /refresh` |
+| 6 | INIT and full redraw per (re)connect | 44 B INIT + 307 200 B frame | about 1.25 s before the screen comes on | none | – |
+| 7 | flush completed on stop | none | up to one flush (≤ 1.25 s) longer shutdown, limit `STOP_TIMEOUT` = 3 s | none | – |
+| 8 | no automatic RESET | none | none | none | recovery from a stuck module is manual (`POST /reset`, replug) |
+
+### Split writes (quirk 1)
+
+Each `write()` costs about 0.056 ms on the host (DESIGN §10.2: a 1×1 bitmap takes 0.118 ms split and 0.062 ms combined). Split writes add one `write()` per bitmap for the header; the chunking of the payload into 2 560 B pieces makes no measurable difference (full frame 1 244 ms split, 1 257 ms combined). The cost matters only for tiny rectangles: a flush with the maximum of 64 rectangles (`MAX_RECTS`) loses at most 3.6 ms. The per-command overhead `C` = 32 B of the diff (DESIGN §5) was measured with split writes and already includes it.
+
+### Enlarged rectangles (quirk 2)
+
+A rectangle grows if its pixel count modulo 32 is 3, 6 or 8. Over all 153 600 sizes from 1×1 to 320×480:
+
+| Measure | Value |
+|---|---|
+| sizes that grow | 16 800 (10.9 %) |
+| extra pixels per grown rectangle | mean 130, median 117, max 478 (one more column of 478 rows, e.g. 317×478 → 318×478) |
+| relative growth of a grown rectangle | mean 0.53 %, max 50 % (2×3 → 3×3) |
+| extra pixels averaged over all sizes, uniformly | 14.2 px per rectangle against a mean of 38 600 px (0.037 %) |
+| sizes up to 32×32 | 112 of 1 024 grow; +1 344 px on 278 784 px in total (0.48 %) |
+
+Small rectangles grow by a few pixels, large ones by up to one column or row; the growth is a fraction of a percent except for the smallest rectangles. Examples:
+
+| Size | Grows to | Extra pixels |
+|---|---|---|
+| 3×1, 1×3 | 4×1, 1×4 | 1 |
+| 1×6 | 1×7 | 1 |
+| 2×3 | 3×3 | 3 |
+| 2×4 | 2×5 | 2 |
+| 1×35, 1×38, 1×40 | 1×36, 1×39, 1×41 | 1 |
+| 8×161, 161×8 | 8×162, 162×8 | 8 |
+
+### Color replacement (quirk 3)
+
+The replacement changes values, not lengths, so the number of bytes stays the same. Two table lookups per pixel cost about 35 µs per full frame (134.7 µs instead of 99.7 µs for 153 600 random pixels, measured in a build container on x86-64; slower on small ARM boards, but small against the 1.25 s transfer).
+
+A high byte that equals a command code can only be replaced by another high byte, and a low byte only by another low byte, so 243 of 256 values remain for each: 243² = 59 049 colors (90.1 %) can be sent exactly. The other 6 487 colors (9.9 %) are sent as a neighbor:
+
+| Change | Colors |
+|---|---|
+| red −1 step (of 32; ≈ 8.2 in 8-bit terms) | 2 816 |
+| red +1 step | 512 |
+| blue −1 step (of 32) | 1 792 |
+| blue +1 step | 1 024 |
+| blue −2 steps (≈ 16.5 in 8-bit terms) | 512 |
+| red and blue both | 169 |
+| green | never |
+
+Effect on typical content:
+
+- **Pure ramps.** Red loses one step (5, drawn as 4); pure green and pure blue ramps are not affected.
+- **Grays.** 24 of the 256 8-bit gray levels are affected: 24–27, 40–47, 68–71, 108–111 and 204–207. They are drawn one step off in red or blue, a slight tint.
+- **Gradients.** Two or three neighboring steps can merge into one band (DESIGN §3.3 item 9, test pattern `17_command_codes`).
+- **Photos and anti-aliased text.** The error is at most one step of red or two steps of blue. One step is the quantization step of RGB565 itself (8-bit values truncated to 5 bits already differ by up to 7 levels), so the change of red is of the same size as the existing quantization error and the change of blue at most twice that.
+
 ## Open points
 
 1. **Code 255.** The vendor's description lists 255 as a command (connection check, DESIGN §3.4). It is not in `proto::COMMAND_CODES`, so pixel bytes `0xFF` are sent unchanged and could be read as that command after a byte loss. Adding it would change both bytes of white (`0xFFFF`). What the firmware does with 255 is not known.
