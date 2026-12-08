@@ -2,7 +2,7 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
-## Unreleased
+## 2.3.0 – 2026-12-08
 
 - Bitmaps whose payload ends in a short USB packet of 6, 12 or 16 bytes are drawn completely: the device leaves such a packet out, so a rectangle of 3, 6 or 8 pixels (whatever its shape) was not drawn at all and one of, e.g., 35 or 8×161 pixels lacked its last pixels, while the daemon recorded them as drawn; one-pixel steps of a progress bar and remnants of erased text stayed on the panel until their area changed again. The daemon now enlarges such a rectangle by up to two columns or rows (the extra pixels are sent with their desired values). Measured on hardware in DESIGN §10.7; `tools/short_bitmaps.py` (HW-TESTING §8.16) checks it. The end-to-end test fails if the daemon sends such a bitmap.
 - Documentation: `SET_BRIGHTNESS` (110) switches the screen on, like `SCREEN_ON` (109), as the vendor's protocol description says; DESIGN §3.2–§3.4 and §10.5, the README and code comments describe it so. No change in behavior.

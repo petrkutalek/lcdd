@@ -2,7 +2,7 @@
 
 This document is self-contained. It describes the HTTP API of `lcdd`, a daemon that drives a 3.5" USB LCD (320×480 pixels). Give it to a developer or an LLM that writes a client for the display. A machine-readable version of the same API is in [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
-API version: lcdd 2.2.0.
+API version: lcdd 2.3.0.
 
 ## 1. Essentials
 

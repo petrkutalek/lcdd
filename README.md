@@ -38,7 +38,7 @@ The technical analysis, protocol description and diagrams are in [docs/DESIGN.md
 
 ## Status
 
-Version 2.2.0, see [CHANGELOG.md](CHANGELOG.md). `lcdd --version` and `lcdd-mcp --version` print it.
+Version 2.3.0, see [CHANGELOG.md](CHANGELOG.md). `lcdd --version` and `lcdd-mcp --version` print it.
 
 | Part | State |
 |---|---|
