@@ -692,6 +692,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `assets/splash.svg`, `assets/splash.png` | splash screen source and the embedded PNG | done |
 | `tools/lcd_clock.py` | analog clock over the HTTP API, standard library only | done |
 | `tools/anim.py` | animation over the HTTP API, shows the bytes sent per frame | done, tested against the simulated display |
+| `tools/airplay_lcd.py` | AirPlay now-playing screen from the UDP metadata of shairport-sync (cover art, title, artist, album, progress), Pillow only | done, tested against the simulated display with a recorded shairport-sync capture |
 | `tools/testpat.py`, `assets/testpat_rgb565/` | panel test patterns (exact RGB565) and their generator | done |
 | `tools/codeshift.py`, `assets/testpat_rgb565/17_command_codes_320x480.png` | test pattern for the command code replacement (§3.3 item 9), standard library only | done, model checked against `proto::wire_pixel` |
 | `assets/retention/`, `tools/retention_exercise.sh` | checkerboards for the image retention test and the black/white clearing script (HW-TESTING §8.12), bash only | done, script tested against the simulated display |
