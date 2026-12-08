@@ -84,6 +84,9 @@ class FakeDisplay:
         self.errors = []
         # pixel payload bytes equal to a command code; the daemon must send none
         self.code_bytes = 0
+        # bitmaps whose last USB packet has 6, 12 or 16 bytes, which the device leaves out
+        # (DESIGN §3.3 item 10)
+        self.ignored_bitmaps = []
         self.lock = threading.Lock()
         self.master = None
         # RESET: leave and re-enter "USB" (new pty, white screen); False: ignore RESET
@@ -172,6 +175,8 @@ class FakeDisplay:
                     return
                 px = struct.unpack_from(f"<{w * h}H", buf, 6)
                 self.code_bytes += sum(1 for b in buf[6:need] if b in COMMAND_CODES)
+                if (need - 6) % 64 in (6, 12, 16):
+                    self.ignored_bitmaps.append((x, y, w, h))
                 with self.lock:
                     for row in range(h):
                         o = (y + row) * W + x
@@ -346,6 +351,7 @@ def main():
                 print("".join(log), end="")
         check("fake display saw no unknown commands", not fake.errors, fake.errors)
         check("no pixel byte equal to a command code", fake.code_bytes == 0, fake.code_bytes)
+        check("no bitmap whose last USB packet has 6, 12 or 16 bytes", not fake.ignored_bitmaps, fake.ignored_bitmaps)
         splash_test(binary, os.path.join(tmp, "lcd2"))
         reset_test(binary, os.path.join(tmp, "lcd3"))
         stop_during_flush_test(binary, os.path.join(tmp, "lcd4"))
@@ -694,6 +700,22 @@ def run_tests(fake, mcp_binary):
                    {"Content-Type": "application/json"})
     check("fill 200", s == 200, (s, r))
     check("framebuffers equal after fill", fake.fb == on_panel(daemon_fb()))
+    fake.take_events()
+
+    # the device leaves out a last USB packet of 6, 12 or 16 bytes (DESIGN §3.3 item 10), e.g. all
+    # of 3, 6 and 8 pixels or the end of 35 pixels: the daemon sends a slightly larger rectangle
+    for x, w, h in ((20, 1, 6), (40, 3, 1), (60, 2, 4), (316, 1, 3), (100, 35, 1)):
+        s, r = post_json("/fill", {"x": x, "y": 400, "w": w, "h": h, "color": "ff5e3a"})
+        ev = [e for e in fake.take_events() if isinstance(e, tuple) and e[0] == "BITMAP"]
+        sent = [e for e in ev if (2 * e[3] * e[4]) % 64 not in (6, 12, 16)]
+        check(f"fill {w}x{h} sent as a drawable rectangle", s == 200 and len(sent) == 1 and len(ev) == 1
+              and sent[0][1] <= x and sent[0][1] + sent[0][3] >= x + w, (s, ev))
+    check("framebuffers equal after small fills", fake.fb == on_panel(daemon_fb()))
+
+    # 8x161 px = 2576 payload bytes, last packet 16 bytes: sent as 8x162 (2592 bytes)
+    s, r = post_json("/fill", {"x": 200, "y": 150, "w": 8, "h": 161, "color": "00ff00"})
+    check("fill 8x161 sent as 8x162", s == 200 and r["flush"]["bytes"] == 6 + 2592, (s, r))
+    check("framebuffers equal after fill 8x161", fake.fb == on_panel(daemon_fb()))
     fake.take_events()
 
     # JPEG
