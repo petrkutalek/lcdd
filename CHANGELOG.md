@@ -8,6 +8,7 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 - Documentation: `SET_BRIGHTNESS` (110) switches the screen on, like `SCREEN_ON` (109), as the vendor's protocol description says; DESIGN §3.2–§3.4 and §10.5, the README and code comments describe it so. No change in behavior.
 - `docs/QUIRKS.md` with `docs/quirks.svg`: the firmware quirks of the display and how lcdd works around them (combined writes, short last USB packets, lost bytes, `SET_BRIGHTNESS` as a wake command, no acknowledgements, state after power-up, framing, RESET), in one table with per-item descriptions, references to DESIGN and HW-TESTING, the cost of each workaround (time per bitmap, extra pixels of enlarged rectangles, colors sent one or two steps off) and the open points. The README links it. No change in behavior.
 - `docs/diff-rects.svg`: the background grid is aligned with the pixel cells (it was offset by 8 px horizontally and 4 px vertically).
+- `tools/airplay_lcd.py`: example client that shows what an AirPlay receiver plays. It reads the UDP metadata of shairport-sync (chunked items included) and draws title, artist, album, cover art, play state and progress, posting only the areas that changed over one keep-alive connection. With nothing playing it lowers the brightness and can switch the display off (`--off-after`); after a restart of lcdd it draws everything again.
 
 ## 2.2.0 – 2026-12-07
 

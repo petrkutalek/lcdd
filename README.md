@@ -279,6 +279,27 @@ curl -s http://127.0.0.1:8523/framebuffer -o screen.png
 
 A full redraw takes 1.25 s; a 100×20 px text field takes about 16 ms. Only changed pixels are sent.
 
+### Example: AirPlay now-playing screen
+
+[tools/airplay_lcd.py](tools/airplay_lcd.py) shows what an AirPlay receiver plays: title, artist, album, cover art, play state and progress. It listens for the UDP metadata of [shairport-sync](https://github.com/mikebrady/shairport-sync) and posts only the screen areas that changed, over one keep-alive connection. Its only dependency is Pillow; text uses DejaVu Sans (`--font` for another TrueType font), because Pillow's built-in font has no glyphs beyond ASCII. In `shairport-sync.conf`:
+
+```
+metadata = {
+    enabled = "yes";
+    include_cover_art = "yes";
+    socket_address = "127.0.0.1";
+    socket_port = 5555;
+    socket_msglength = 65000;
+    progress_interval = 1.0;
+};
+```
+
+```bash
+uv run tools/airplay_lcd.py --brightness 50 --idle-brightness 15 --off-after 600
+```
+
+With nothing playing it shows "Nothing playing" at `--idle-brightness` and switches the display off after `--off-after` seconds. `--dump` prints every received metadata item. If lcdd restarts, the script draws the whole screen again.
+
 ## Tests
 
 The checks of the CI workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Formatting rules are in `rustfmt.toml`:
