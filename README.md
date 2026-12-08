@@ -34,7 +34,7 @@ Small 3.5" USB displays of this kind are sold in large numbers online, for examp
 
 Tested on four modules of this type (320×480, portrait); all behaved the same.
 
-The technical analysis, protocol description and diagrams are in [docs/DESIGN.md](docs/DESIGN.md).
+The technical analysis, protocol description and diagrams are in [docs/DESIGN.md](docs/DESIGN.md). The firmware quirks that lcdd works around are summarized in [docs/QUIRKS.md](docs/QUIRKS.md).
 
 ## Status
 
