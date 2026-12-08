@@ -589,6 +589,8 @@ The timing made no difference: rectangles 0.05 s, 0.25 s and 1 s apart, alone or
 
 A first fix enlarged only rectangles of 3, 6 or 8 pixels and wrote a last payload piece of 16 bytes together with the 64 bytes before it (2 576 B as 2 496 + 80 B). On the panel, rows 3, 6 and 8 and the small shapes were then drawn, but rows 35, 38 and 40 (70, 76 and 80 B) ended 3, 6 and 8 pixels short, and 161×8 still lacked its last 8 pixels. The rows 35, 38 and 40 had been short in the first run as well; at that size the difference had been missed on the photo. The rule is therefore the length of the last USB packet, not of the payload or of the write (§3.3 item 10), and the change of the write split had no effect, because the packets on the bus were the same.
 
+With the corrected fix (`diff::drawable` on the last packet), `tools/short_bitmaps.py` showed every row complete and 1 px longer than the one above, rows 35, 38 and 40 included, all small shapes, and the 161×8 bar with a straight end.
+
 ## 11. MCP bridge (`lcdd-mcp`)
 
 ![mcp](mcp.svg)
