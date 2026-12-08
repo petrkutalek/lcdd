@@ -93,6 +93,9 @@ Pixel format: `(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)`, little-endian.
 7. **Two commands switch the screen on.** `SCREEN_ON` (109) switches the screen on; `SET_BRIGHTNESS` (110) switches it on and sets the brightness. The vendor's description lists both as wake commands (§3.4), and the device behaves so (§10.5): a `SET_BRIGHTNESS` sent while the screen is off switches the screen and its backlight on. `SCREEN_OFF` switches the screen off completely, backlight included; bitmaps sent after it do not switch it on (§10.2). lcdd therefore sends `SET_BRIGHTNESS` only while the screen is on, right after `SCREEN_ON`, and at init sends the mirror mode and the orientation before `SCREEN_OFF`, so that only bitmaps follow `SCREEN_OFF` while the screen is to stay off.
 8. **Unused commands.** The Python code also defines CLEAR (white, portrait only) and TO_BLACK (untested). DISPLAY_PIXELS (195) is defined only for next-gen UsbMonitor devices and its format is not in the source. None of these are used. SET_MIRROR is sent only at INIT with mode 0 (§4.4), RESET only on `POST /reset` (§4.7).
 9. **Lost bytes turn pixel data into commands** ([issue #9](https://github.com/petrkutalek/lcdd/issues/9)). Under sustained load the firmware loses bytes that USB has delivered and acknowledged; usbmon shows a correct stream from the host. The pixel counter of a bitmap then runs into the following bytes, and the firmware parses later pixel data as 6-byte commands, with the command code in byte 5 of each group. A captured case: one byte lost before a rectangle of color `0x776E` (bytes `6E 77`) gave `SET_BRIGHTNESS` with values 278 and 477, and the display became much brighter. The protocol has no acknowledgement, so the loss cannot be detected. lcdd therefore sends no pixel byte equal to a command code (`proto::COMMAND_CODES`: the codes of §3.2 and item 8, and the unnamed codes 40 and 41 of the Python implementation). In the high byte (`rrrrrggg`) red moves one step down, or up where that is not safe; in the low byte (`gggbbbbb`) blue moves at most two steps; green never changes (`proto::wire_pixel`). About 10 % of the RGB565 colors change (6 487 of 65 536); the desired FB, the panel FB and `GET /framebuffer` keep the exact values. On the display a changed color takes the color of a neighboring step: in a ramp two or three neighboring steps merge. Which steps merge depends on the other channel bits; with green 43 and red 0, blue steps 4–6 and 11–13 merge into one band each. Of the test patterns, `03_ramps` loses red step 5 (equal to step 4), and a few grays in `03_ramps`, `05_gamma` and `06_levels` move by one step; `17_command_codes` shows the effect (HW-TESTING §8.9, §8.14). A shifted bitmap can still be drawn wrong until its area changes again; header bytes are not changed, and firmware commands not listed in the Python implementation are not covered.
+10. **A payload write of 6, 12 or 16 bytes is not drawn** (§10.7). A bitmap of 3, 6 or 8 pixels, whatever its shape (1×6, 6×1, 2×3, 2×4, …), leaves the panel unchanged; so does the last piece of a larger payload when it is written on its own with 16 bytes (8×161 px: 2 560 + 16 B, the last 8 pixels are missing). The lengths are those of one short command, two short commands and one long command (§3.2); a likely explanation is that the firmware takes a USB transfer of such a length for commands, but its code is not available. Pieces of 18, 24, 32, 36 or 48 bytes are drawn, and so are 70, 76 and 80 bytes, whose last USB packet has 6, 12 or 16 bytes: the length of the write() counts, not that of the last packet. The following commands are not affected. The protocol has no acknowledgement, so the daemon cannot detect it: the panel FB recorded the pixels as drawn, and they stayed wrong until their area changed again (one-pixel steps of a progress bar, remnants of erased text). lcdd therefore never writes such a piece:
+    - the worker enlarges a rectangle of 3, 6 or 8 pixels to the smallest one around it, by up to two columns or rows, whose payload has another length (`diff::drawable`); the extra pixels are sent with their desired values;
+    - when the last piece of a payload larger than `BITMAP_CHUNK` would have 6, 12 or 16 bytes, one USB packet moves from the piece before it to the last one (`serial::piece_lens`): 2 576 B are written as 2 496 + 80 B.
 
 ### 3.4 Comparison with the vendor's description
 
@@ -257,7 +260,7 @@ Cost model: `cost(rect) = C + 2·w·h` bytes, where `C` is the fixed cost of one
 4. **Merge:** greedily merge neighboring rectangles when `cost(bbox) ≤ cost(a) + cost(b)`.
 5. **Cap:** if there are more than `MAX_RECTS` rectangles, use one rectangle per band instead; if there are still too many, a single bounding box. The merge in step 4 is skipped when there are more than `4·MAX_RECTS` pieces, to bound its quadratic cost.
 
-The algorithm is a pure function, `diff(desired, panel) -> Vec<Rect>`, and is unit-tested separately.
+The algorithm is a pure function, `diff(desired, panel) -> Vec<Rect>`, and is unit-tested separately. The worker then passes every rectangle through `diff::drawable`, which enlarges one of 3, 6 or 8 pixels, because the device does not draw a payload of 6, 12 or 16 bytes (§3.3 item 10).
 
 ## 6. HTTP API
 
@@ -561,6 +564,31 @@ The unit of `contrib/` installed unchanged, including `SystemCallFilter=@system-
 
 No `os error 1` (`EPERM`) in the log, so no call on these paths is blocked by the filter. Not run in the sandbox: `413`, `431` and the connection limit. They use the same system calls (`accept4`, `read`, `write`, `close`, `epoll_wait`) as the paths above.
 
+### 10.7 Bitmaps that are not drawn (2026-12-08)
+
+Found with the AirPlay example (`tools/airplay_lcd.py`): a progress bar that grew by 1 px per second (1×6 px per step) stayed mostly empty, only steps of 2 px were visible, and erased text left remnants. `GET /framebuffer` was correct in every case. Each rectangle below was drawn by its own `POST /fill` (one flush, header and payload in separate writes, as in the daemon), on a black screen, before the fix of §3.3 item 10. The script is `tools/short_bitmaps.py` (HW-TESTING §8.16).
+
+Rows of 1×*n* px (payload 2*n* bytes), three copies each, *n* = 1…40:
+
+| *n* | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10–40 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| payload (B) | 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20–80 |
+| drawn | yes | yes | **no** | yes | yes | **no** | yes | **no** | yes | yes |
+
+All three copies behaved the same. Other shapes (each 20 or 40 times):
+
+| Size | Payload (B) | Drawn |
+|---|---|---|
+| 1×1, 1×2, 2×1 | 2, 4, 4 | yes |
+| 3×1, 1×3 | 6 | no |
+| 1×6, 6×1, 2×3, 3×2 | 12 | no |
+| 2×4, 4×2 | 16 | no |
+| 2×6, 3×3, 3×6, 5×6, 8×6 | 24, 18, 36, 60, 96 | yes |
+| 8×160 | 2 560 (one piece) | yes |
+| 8×161, 161×8 | 2 560 + 16 (two pieces) | all but the last 8 pixels (the second piece) |
+
+The timing made no difference: rectangles 0.05 s, 0.25 s and 1 s apart, alone or followed at once by a larger one in the same flush, behaved the same.
+
 ## 11. MCP bridge (`lcdd-mcp`)
 
 ![mcp](mcp.svg)
@@ -692,6 +720,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `assets/splash.svg`, `assets/splash.png` | splash screen source and the embedded PNG | done |
 | `tools/lcd_clock.py` | analog clock over the HTTP API, standard library only | done |
 | `tools/anim.py` | animation over the HTTP API, shows the bytes sent per frame | done, tested against the simulated display |
+| `tools/short_bitmaps.py` | hardware test of the bitmap sizes the device does not draw (§3.3 item 10, HW-TESTING §8.16), standard library only | done, run on hardware (§10.7) |
 | `tools/testpat.py`, `assets/testpat_rgb565/` | panel test patterns (exact RGB565) and their generator | done |
 | `tools/codeshift.py`, `assets/testpat_rgb565/17_command_codes_320x480.png` | test pattern for the command code replacement (§3.3 item 9), standard library only | done, model checked against `proto::wire_pixel` |
 | `assets/retention/`, `tools/retention_exercise.sh` | checkerboards for the image retention test and the black/white clearing script (HW-TESTING §8.12), bash only | done, script tested against the simulated display |

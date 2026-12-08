@@ -4,6 +4,7 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 
 ## Unreleased
 
+- Bitmaps of 3, 6 or 8 pixels are drawn: the device does not draw a payload write of 6, 12 or 16 bytes, whatever the shape of the rectangle, and the daemon recorded the pixels as drawn, so one-pixel steps of a progress bar and remnants of erased text stayed on the panel until their area changed again. The daemon now enlarges such a rectangle by up to two columns or rows (the extra pixels are sent with their desired values), and moves one USB packet into a last payload piece of such a length (2 576 B are written as 2 496 + 80 B). Measured on hardware in DESIGN §10.7; `tools/short_bitmaps.py` (HW-TESTING §8.16) checks it. The end-to-end test fails if the daemon sends such a bitmap.
 - Documentation: `SET_BRIGHTNESS` (110) switches the screen on, like `SCREEN_ON` (109), as the vendor's protocol description says; DESIGN §3.2–§3.4 and §10.5, the README and code comments describe it so. No change in behavior.
 - `docs/diff-rects.svg`: the background grid is aligned with the pixel cells (it was offset by 8 px horizontally and 4 px vertically).
 

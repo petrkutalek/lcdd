@@ -5,12 +5,37 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use crate::constants::USB_PACKET;
+use crate::proto::ignored_write_len;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::termios::{
     ControlModes, OptionalActions, QueueSelector, SpecialCodeIndex, ioctl_tiocexcl, ioctl_tiocnxcl, tcdrain, tcflush,
     tcgetattr, tcsetattr,
 };
+
+/// Lengths of the write() calls for `len` bytes of bitmap payload in pieces of at most
+/// `chunk` bytes. If the last piece would have a length the device ignores
+/// (`proto::ignored_write_len`), one USB packet moves from the piece before it to the
+/// last one, so both stay drawable and the earlier pieces stay whole packets. A payload
+/// that is one piece of an ignored length cannot be helped here; the worker enlarges
+/// such rectangles (`diff::drawable`).
+pub fn piece_lens(len: usize, chunk: usize) -> Vec<usize> {
+    assert!(chunk > 0, "chunk must not be empty");
+    let mut lens = vec![chunk; len / chunk];
+    if !len.is_multiple_of(chunk) {
+        lens.push(len % chunk);
+    }
+    if let [.., before, last] = lens[..]
+        && ignored_write_len(last)
+        && before >= 2 * USB_PACKET
+    {
+        let n = lens.len();
+        lens[n - 2] = before - USB_PACKET;
+        lens[n - 1] = last + USB_PACKET;
+    }
+    lens
+}
 
 /// Nominal baud rate used by the Python implementation (irrelevant for CDC ACM throughput).
 const BAUD: u32 = 115_200;
@@ -61,10 +86,14 @@ impl Port {
         self.file.write_all(data)
     }
 
-    /// Writes `data` in pieces of at most `chunk` bytes (one write() call each).
+    /// Writes `data` in pieces of at most `chunk` bytes (one write() call each), see
+    /// `piece_lens`.
     pub fn write_chunked(&mut self, data: &[u8], chunk: usize) -> io::Result<()> {
-        for piece in data.chunks(chunk) {
+        let mut rest = data;
+        for len in piece_lens(data.len(), chunk) {
+            let (piece, tail) = rest.split_at(len);
             self.file.write_all(piece)?;
+            rest = tail;
         }
         Ok(())
     }
@@ -114,5 +143,44 @@ impl Drop for Port {
     fn drop(&mut self) {
         // fails only if the device is already gone, and then there is nothing to release
         let _ = ioctl_tiocnxcl(&self.file);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_are_chunks_and_rest() {
+        assert_eq!(piece_lens(0, 2560), Vec::<usize>::new());
+        assert_eq!(piece_lens(2, 2560), vec![2]);
+        assert_eq!(piece_lens(2560, 2560), vec![2560]);
+        assert_eq!(piece_lens(5130, 2560), vec![2560, 2560, 10]);
+    }
+
+    #[test]
+    fn ignored_last_piece_takes_one_packet() {
+        // 8x161 px: 2560 + 16 B, the 16-byte piece was not drawn on the device
+        assert_eq!(piece_lens(2576, 2560), vec![2496, 80]);
+        assert_eq!(piece_lens(2566, 2560), vec![2496, 70]);
+        assert_eq!(piece_lens(5132, 2560), vec![2560, 2496, 76]);
+    }
+
+    #[test]
+    fn no_piece_has_an_ignored_length_after_the_first() {
+        for len in 1..=3 * 2560 {
+            let lens = piece_lens(len, 2560);
+            assert_eq!(lens.iter().sum::<usize>(), len);
+            assert!(lens.iter().all(|&l| l <= 2560));
+            assert!(lens[..lens.len() - 1].iter().all(|&l| l.is_multiple_of(USB_PACKET)), "{len}: {lens:?}");
+            if len > 2560 {
+                assert!(!lens.iter().any(|&l| ignored_write_len(l)), "{len}: {lens:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn single_piece_of_ignored_length_is_kept() {
+        assert_eq!(piece_lens(12, 2560), vec![12]);
     }
 }

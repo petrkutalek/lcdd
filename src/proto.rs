@@ -12,6 +12,16 @@ pub const HEADER_LEN: usize = 6;
 /// Length of SET_ORIENTATION and SET_MIRROR: the header followed by data and zero padding.
 pub const LONG_COMMAND_LEN: usize = 16;
 
+/// Lengths of one write() of bitmap payload that the device does not draw: one or two short
+/// commands, or one long command (docs/DESIGN.md §3.3 item 10). The device ignores such a
+/// payload whole; a write() of another length is drawn.
+pub const IGNORED_WRITE_LENS: [usize; 3] = [HEADER_LEN, 2 * HEADER_LEN, LONG_COMMAND_LEN];
+
+/// Whether a write() of `len` payload bytes would be ignored by the device.
+pub fn ignored_write_len(len: usize) -> bool {
+    IGNORED_WRITE_LENS.contains(&len)
+}
+
 /// Native panel size in portrait orientation.
 pub const PANEL_WIDTH: u16 = 320;
 pub const PANEL_HEIGHT: u16 = 480;
