@@ -529,18 +529,18 @@ After a system resume (optional): suspend the computer with the display attached
 
 ### 8.16 Short bitmaps (DESIGN §3.3 item 10)
 
-Draws rectangles whose payload has the lengths the device ignores, each in its own flush. It needs the daemon of this version or later, which enlarges them, and checks that they are drawn:
+Draws rectangles whose payload ends in a short USB packet of the lengths the device leaves out (6, 12 or 16 bytes), each in its own flush. It needs the daemon of this version or later, which enlarges them, and checks that they are drawn completely:
 
 ```bash
 uv run tools/short_bitmaps.py
 ```
 
 Expected (the script prints the same):
-- Top left, 40 rows: row *n* holds three 1×*n* px lines; gray marks at the left label every 5th row (longer every 10th). Every row is drawn, rows 3, 6 and 8 included.
+- Top left, 40 rows: row *n* holds three 1×*n* px lines; gray marks at the left label every 5th row (longer every 10th). Every row is drawn and each one is 1 px longer than the one above: rows 3, 6 and 8 are present, rows 35, 38 and 40 are not shorter than their neighbors.
 - Below, 7 rows of 20 small red rectangles of 3, 6 and 8 pixels (3×1, 1×3, 2×3, 3×2, 2×4, 4×2) and 3×3 as a control: every row is drawn.
-- Right, two vertical bars of 8×160 and 8×161 px; bottom, horizontal bars of 160×8 and 161×8 px. The 161×8 bar has a straight right end, 1 px longer than the bar above it; with an older daemon its last 8 pixels (the 16-byte second piece) are missing.
+- Right, two vertical bars of 8×160 and 8×161 px; bottom, horizontal bars of 160×8 and 161×8 px. The 161×8 bar has a straight right end, 1 px longer than the bar above it; with an older daemon its last 8 pixels (the last 16-byte USB packet) are missing.
 
-`GET /framebuffer` shows the same in any version; a row or the bar end missing on the panel only means that the device did not draw a bitmap the daemon sent. With an older daemon rows 3, 6 and 8 and the 3-, 6- and 8-pixel rectangles are missing (DESIGN §10.7).
+`GET /framebuffer` shows the same in any version; a row or the bar end missing on the panel only means that the device did not draw a bitmap the daemon sent. With an older daemon rows 3, 6 and 8 and the 3-, 6- and 8-pixel rectangles are missing, and rows 35, 38 and 40 end 3, 6 and 8 pixels short (DESIGN §10.7).
 
 ### 8.17 What to report
 

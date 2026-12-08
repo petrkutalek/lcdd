@@ -10,7 +10,7 @@
 //!   5. more than `max_rects` -> one rectangle per band -> one bounding box
 
 use crate::fb::Framebuffer;
-use crate::proto::{Rect, ignored_write_len};
+use crate::proto::{Rect, ignored_tail};
 
 /// Inclusive pixel box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,20 +44,21 @@ impl Box2 {
     }
 }
 
-/// `r`, or the smallest rectangle around it whose payload the device draws. A payload of
-/// 6, 12 or 16 bytes (3, 6 or 8 pixels) is ignored by the device (`proto::IGNORED_WRITE_LENS`,
-/// docs/DESIGN.md §3.3 item 10), so such a rectangle grows by up to two columns or rows,
-/// to the right and down where it fits, otherwise to the left and up. The extra pixels
-/// are sent with their desired values, which the panel shows or will show anyway.
+/// `r`, or the smallest rectangle around it whose payload the device draws completely.
+/// The device leaves out a last USB packet of 6, 12 or 16 bytes (`proto::IGNORED_TAIL_LENS`,
+/// docs/DESIGN.md §3.3 item 10), i.e. the end of a rectangle whose pixel count modulo 32
+/// is 3, 6 or 8. Such a rectangle grows by up to two columns or rows, to the right and
+/// down where it fits, otherwise to the left and up. The extra pixels are sent with their
+/// desired values, which the panel shows or will show anyway.
 pub fn drawable(r: Rect, display: (u16, u16)) -> Rect {
-    if !ignored_write_len(r.pixels() * 2) {
+    if !ignored_tail(r.pixels() * 2) {
         return r;
     }
     let mut best: Option<Rect> = None;
     for dh in 0..=2u16 {
         for dw in 0..=2u16 {
             let (w, h) = (r.w() + dw, r.h() + dh);
-            if w > display.0 || h > display.1 || ignored_write_len(usize::from(w) * usize::from(h) * 2) {
+            if w > display.0 || h > display.1 || ignored_tail(usize::from(w) * usize::from(h) * 2) {
                 continue;
             }
             let x = r.x().min(display.0 - w);
@@ -68,7 +69,8 @@ pub fn drawable(r: Rect, display: (u16, u16)) -> Rect {
             }
         }
     }
-    // a display smaller than 3x3 could leave no candidate; keep the rectangle then
+    // on the 320x480 display every size has a candidate (checked for all sizes); a smaller
+    // display might not, and the rectangle is kept then
     best.unwrap_or(r)
 }
 
@@ -214,7 +216,7 @@ mod tests {
 
     #[test]
     fn drawable_keeps_other_sizes() {
-        for (w, h) in [(1, 1), (1, 2), (2, 1), (2, 2), (3, 3), (2, 6), (1, 9), (310, 470)] {
+        for (w, h) in [(1, 1), (1, 2), (2, 1), (2, 2), (3, 3), (2, 6), (1, 9), (1, 32), (1, 34), (310, 470)] {
             assert_eq!(drawable(rect(10, 10, w, h), (320, 480)), rect(10, 10, w, h));
         }
     }
@@ -222,11 +224,12 @@ mod tests {
     #[test]
     fn drawable_grows_ignored_sizes() {
         let display = (320, 480);
-        // the sizes that were not drawn on the device (DESIGN §3.3 item 10)
-        for (w, h) in [(3, 1), (1, 3), (6, 1), (1, 6), (2, 3), (3, 2), (8, 1), (1, 8), (2, 4), (4, 2)] {
+        // sizes that were not drawn completely on the device (DESIGN §3.3 item 10)
+        let sizes = [(3, 1), (1, 3), (6, 1), (1, 6), (2, 3), (3, 2), (8, 1), (1, 8), (2, 4), (4, 2)];
+        for (w, h) in sizes.into_iter().chain([(35, 1), (38, 1), (40, 1), (8, 161), (161, 8)]) {
             let r = rect(100, 100, w, h);
             let g = drawable(r, display);
-            assert!(!ignored_write_len(g.pixels() * 2), "{w}x{h} -> {g:?}");
+            assert!(!ignored_tail(g.pixels() * 2), "{w}x{h} -> {g:?}");
             // contains the original and grows by at most two columns and two rows
             assert!(g.x() <= r.x() && g.y() <= r.y(), "{g:?}");
             assert!(g.x() + g.w() >= r.x() + r.w() && g.y() + g.h() >= r.y() + r.h(), "{g:?}");
@@ -234,6 +237,18 @@ mod tests {
         }
         assert_eq!(drawable(rect(100, 100, 1, 6), display), rect(100, 100, 1, 7));
         assert_eq!(drawable(rect(100, 100, 3, 1), display), rect(100, 100, 4, 1));
+        assert_eq!(drawable(rect(100, 100, 40, 1), display), rect(100, 100, 41, 1));
+    }
+
+    #[test]
+    fn drawable_finds_a_size_for_every_rectangle() {
+        let display = (320, 480);
+        for w in 1..=320 {
+            for h in 1..=480 {
+                let r = Rect::new(320 - w, 480 - h, w, h, display).unwrap();
+                assert!(!ignored_tail(drawable(r, display).pixels() * 2), "{w}x{h}");
+            }
+        }
     }
 
     #[test]

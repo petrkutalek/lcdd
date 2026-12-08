@@ -2,9 +2,10 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Hardware test: bitmaps whose payload has 6, 12 or 16 bytes (docs/DESIGN.md §3.3 item 10).
+"""Hardware test: bitmaps whose payload ends in a short USB packet of 6, 12 or 16 bytes
+(docs/DESIGN.md §3.3 item 10).
 
-The device does not draw a payload write of these lengths. Every rectangle is drawn by its
+The device leaves out such a last packet. Every rectangle is drawn by its
 own POST /fill, so each one is a flush of its own. Compare the panel with the description
 printed at the end; GET /framebuffer is saved as short_bitmaps.png for comparison.
 
@@ -27,12 +28,13 @@ SHAPES = ((3, 1), (1, 3), (2, 3), (3, 2), (2, 4), (4, 2), (3, 3))
 EXPECTED = """\
 Expected on the panel (HW-TESTING §8.16):
 - top left, 40 rows: row n holds three 1 x n px lines; gray marks at the left label every
-  5th row (longer every 10th). Every row is drawn, rows 3, 6 and 8 included.
+  5th row (longer every 10th). Every row is drawn and 1 px longer than the one above:
+  rows 3, 6 and 8 are present, rows 35, 38 and 40 are not shorter than their neighbors.
 - below, 7 rows of 20 small rectangles: 3x1, 1x3, 2x3, 3x2, 2x4, 4x2 and 3x3; every row is drawn.
 - right, two vertical bars of 8x160 and 8x161 px; bottom, horizontal bars of 160x8 and 161x8 px.
   The 161x8 bar has a straight right end, as long as the bar above it plus 1 px.
-A missing row or a missing end of the 161x8 bar means that the device did not draw a bitmap
-(daemon older than the fix, DESIGN §10.7)."""
+A missing or short row or a missing end of the 161x8 bar means that the device did not draw
+all of a bitmap (daemon older than the fix, DESIGN §10.7)."""
 
 
 def fill(conn: http.client.HTTPConnection, x: int, y: int, w: int, h: int, color: str) -> None:
