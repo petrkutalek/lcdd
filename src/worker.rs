@@ -16,7 +16,7 @@ use crate::constants::{
     BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, FLUSH_HISTORY, MAX_RECTS, ORIENTATION, POLL_INTERVAL,
     RESET_HANGUP_TIMEOUT,
 };
-use crate::diff::diff;
+use crate::diff::{diff, drawable};
 use crate::fb::Framebuffer;
 use crate::proto::{self, HEADER_LEN, Rect};
 use crate::serial::Port;
@@ -302,7 +302,9 @@ impl Worker {
             self.panel_valid = false;
         }
         let rects = diff(&st.desired, self.panel_valid.then_some(&self.panel), CMD_OVERHEAD_BYTES, MAX_RECTS);
-        let pieces: Vec<(Rect, Vec<u16>)> = rects.into_iter().map(|r| (r, st.desired.read_rect(r))).collect();
+        // rectangles whose payload the device ignores are enlarged (DESIGN §3.3 item 10)
+        let pieces: Vec<(Rect, Vec<u16>)> =
+            rects.into_iter().map(|r| drawable(r, DISPLAY)).map(|r| (r, st.desired.read_rect(r))).collect();
         drop(st);
 
         let t0 = Instant::now();
