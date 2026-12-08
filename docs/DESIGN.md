@@ -727,6 +727,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `tools/testpat.py`, `assets/testpat_rgb565/` | panel test patterns (exact RGB565) and their generator | done |
 | `tools/codeshift.py`, `assets/testpat_rgb565/17_command_codes_320x480.png` | test pattern for the command code replacement (§3.3 item 9), standard library only | done, model checked against `proto::wire_pixel` |
 | `assets/retention/`, `tools/retention_exercise.sh` | checkerboards for the image retention test and the black/white clearing script (HW-TESTING §8.12), bash only | done, script tested against the simulated display |
+| `docs/QUIRKS.md`, `docs/quirks.svg` | summary of the firmware quirks and their workarounds, with references to this document | done |
 | `docs/hero.png` | README picture: rendering of the module with the splash screen | done |
 | `docs/API.md`, `docs/openapi.yaml` | HTTP API reference for client authors and LLMs; OpenAPI 3.1 | done, validated |
 | `CHANGELOG.md` | release notes; the version is set in `Cargo.toml` | done |
