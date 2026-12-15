@@ -88,6 +88,7 @@ Response `200`, `application/json`:
     "bytes": 401234,
     "connects": 1,
     "resets": 0,
+    "hello_unanswered": 0,
     "last_flush": {"rects": 1, "bytes": 2406, "ms": 10}
   },
   "worker": {"phase": "idle", "last_progress_ms": 312, "stalled": false}
@@ -107,6 +108,7 @@ Response `200`, `application/json`:
 | `stats.bytes` | integer | bytes sent to the device |
 | `stats.connects` | integer | successful (re)connects to the device |
 | `stats.resets` | integer | RESET commands sent to the device (`POST /reset`) |
+| `stats.hello_unanswered` | integer | identification requests (HELLO) that got no reply within 1 s at a (re)connect; each is sent again, up to 3 times. Without any reply `sub_revision` is `null` and the daemon carries on |
 | `stats.last_flush` | object | the most recent transfer, see *Flush report* in §3.5 |
 | `worker.phase` | string | what the serial worker is doing: `connect` (opening the device or waiting for it), `idle`, `hello` (waiting for the device's identification), `write`, `drain` (waiting until the data has gone to the device), `reset` (waiting for the device to leave USB after `POST /reset`), `stopped` |
 | `worker.last_progress_ms` | integer | milliseconds since the serial worker last made progress; below about 1000 while it waits for work |

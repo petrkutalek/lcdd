@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::constants::{
-    BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, FLUSH_HISTORY, MAX_RECTS, ORIENTATION, POLL_INTERVAL,
+    BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, FLUSH_HISTORY, HELLO_ATTEMPTS, MAX_RECTS, ORIENTATION, POLL_INTERVAL,
     RESET_HANGUP_TIMEOUT, STALL_LIMIT,
 };
 use crate::diff::{diff, drawable};
@@ -52,6 +52,10 @@ pub struct Stats {
     /// `lcdd-mcp` reads the status of an older daemon.
     #[serde(default)]
     pub resets: u64,
+    /// HELLOs that got no reply within 1 s at INIT (each is sent again, up to
+    /// `HELLO_ATTEMPTS` times). Defaults to 0 when missing, like `resets`.
+    #[serde(default)]
+    pub hello_unanswered: u64,
     pub last_flush: FlushReport,
 }
 
@@ -566,15 +570,32 @@ impl Worker {
         };
         self.last_open_error = None;
 
-        let sub_revision = match init(&mut port, &self.shared) {
-            Ok(s) => s,
+        let hello = match init(&mut port, &self.shared) {
+            Ok(h) => h,
             Err(e) => {
                 eprintln!("lcdd: {}: initialization failed: {e}", self.device.display());
                 return false;
             }
         };
-        if sub_revision.is_none() {
-            eprintln!("lcdd: warning: unexpected HELLO reply, assuming a 320x480 rev. A display");
+        let sub_revision = proto::sub_revision(&hello.reply);
+        if hello.reply.is_empty() {
+            eprintln!(
+                "lcdd: {}: warning: no reply to HELLO after {HELLO_ATTEMPTS} attempts, assuming a 320x480 rev. A display",
+                self.device.display()
+            );
+        } else if sub_revision.is_none() {
+            eprintln!(
+                "lcdd: {}: warning: unexpected HELLO reply ({} B: {}), assuming a 320x480 rev. A display",
+                self.device.display(),
+                hello.reply.len(),
+                hex(&hello.reply)
+            );
+        } else if hello.unanswered > 0 {
+            eprintln!(
+                "lcdd: {}: HELLO answered at attempt {} of {HELLO_ATTEMPTS}",
+                self.device.display(),
+                hello.unanswered + 1
+            );
         }
 
         self.port = Some(port);
@@ -589,6 +610,7 @@ impl Worker {
         st.connected = true;
         st.sub_revision = sub_revision;
         st.stats.connects += 1;
+        st.stats.hello_unanswered += u64::from(hello.unanswered);
         drop(st);
         eprintln!("lcdd: connected to {} ({})", self.device.display(), sub_revision.unwrap_or("unknown"));
         true
@@ -605,16 +627,34 @@ impl Worker {
     }
 }
 
+/// What the device answered to HELLO at INIT.
+struct Hello {
+    /// The reply, empty if no attempt got one.
+    reply: Vec<u8>,
+    /// Attempts that got no reply within the read timeout.
+    unanswered: u32,
+}
+
 /// HELLO, mirror normal, orientation, screen off (hides the white power-up screen).
 /// SCREEN_OFF comes last, so that only bitmaps follow it while the screen stays off.
-fn init(port: &mut Port, shared: &Shared) -> io::Result<Option<&'static str>> {
-    shared.beat(Phase::Write);
-    port.write_all(&proto::hello())?;
-    shared.beat(Phase::Hello);
+/// HELLO is sent up to `HELLO_ATTEMPTS` times while it gets no reply at all; any reply
+/// ends the attempts.
+fn init(port: &mut Port, shared: &Shared) -> io::Result<Hello> {
     let mut reply = [0u8; HEADER_LEN];
-    let n = port.read_timeout(&mut reply)?;
+    let mut n = 0;
+    let mut unanswered = 0;
+    while unanswered < HELLO_ATTEMPTS {
+        shared.beat(Phase::Write);
+        port.write_all(&proto::hello())?;
+        shared.beat(Phase::Hello);
+        n = port.read_timeout(&mut reply)?;
+        if n > 0 {
+            break;
+        }
+        unanswered += 1;
+    }
+    // also a late reply to an earlier attempt
     port.flush_input()?;
-    let sub_revision = proto::sub_revision(&reply[..n]);
 
     shared.beat(Phase::Write);
     port.write_all(&proto::set_mirror_normal())?;
@@ -622,7 +662,12 @@ fn init(port: &mut Port, shared: &Shared) -> io::Result<Option<&'static str>> {
     port.write_all(&proto::screen_off())?;
     shared.beat(Phase::Drain);
     port.drain()?;
-    Ok(sub_revision)
+    Ok(Hello { reply: reply[..n].to_vec(), unanswered })
+}
+
+/// Bytes as space-separated hex pairs, e.g. `01 01 01`.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
 }
 
 /// Rounds a duration to the nearest whole millisecond.
@@ -674,6 +719,12 @@ mod tests {
         // evicted: the oldest remembered flush is reported
         assert_eq!(log.report_for(1).rects, 11);
         assert_eq!(log.report_for(FLUSH_HISTORY as u64 + 10).rects, FLUSH_HISTORY + 10);
+    }
+
+    #[test]
+    fn hex_pairs() {
+        assert_eq!(hex(&[]), "");
+        assert_eq!(hex(&[0x01, 0xab, 0x00]), "01 ab 00");
     }
 
     #[test]
