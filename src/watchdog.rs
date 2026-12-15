@@ -82,7 +82,7 @@ impl Tracker {
         let log = match (self.stalled, worker.stalled) {
             (false, true) => Some(format!(
                 "serial worker stalled: no progress for {} s in phase {}; the device does not take data, \
-                 only a re-enumeration (re-plug) ends this",
+                 only a re-enumeration ends this: re-plug it, or run 'lcdd usb-reset DEVICE' as root",
                 worker.last_progress_ms / 1000,
                 worker.phase.as_str()
             )),

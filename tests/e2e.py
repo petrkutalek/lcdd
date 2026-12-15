@@ -450,6 +450,15 @@ def cli_test(binary):
     r = subprocess.run([binary, "--listen", f"127.0.0.1:{PORT}", "/nonexistent/lcdd-test"], capture_output=True,
                        text=True, timeout=5, env=dict(os.environ, NOTIFY_SOCKET="vsock:2:1"))
     check("cli: unusable NOTIFY_SOCKET -> exit code 1", r.returncode == 1 and "NOTIFY_SOCKET" in r.stderr, r.stderr)
+    # usb-reset needs a real USB device; anything else is refused before sysfs is written
+    r = subprocess.run([binary, "usb-reset", "/dev/null"], capture_output=True, text=True, timeout=5)
+    check("cli: usb-reset of a non-USB device -> exit code 1", r.returncode == 1
+          and "usb-reset: /dev/null:" in r.stderr and "not a USB serial device" in r.stderr, r.stderr)
+    r = subprocess.run([binary, "usb-reset", "/nonexistent/lcdd-test"], capture_output=True, text=True, timeout=5)
+    check("cli: usb-reset of a missing device -> exit code 1", r.returncode == 1, r.stderr)
+    r = subprocess.run([binary, "usb-reset", "--method", "power", "/dev/null"], capture_output=True, text=True,
+                       timeout=5)
+    check("cli: usb-reset --method power -> exit code 2", r.returncode == 2 and "--method" in r.stderr, r.stderr)
 
 
 class NotifyListener:

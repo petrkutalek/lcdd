@@ -10,7 +10,7 @@ use lcdd::proto::Rect;
 use lcdd::worker::{self, Power, Shared, State};
 #[cfg(feature = "hw-tests")]
 use lcdd::{bench, probe};
-use lcdd::{http, proto, service, signal, watchdog};
+use lcdd::{http, proto, service, signal, usbreset, watchdog};
 
 fn main() -> ExitCode {
     let cmd = match cli::parse(std::env::args().skip(1)) {
@@ -42,6 +42,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         Command::Daemon(a) => daemon(a),
+        Command::UsbReset(a) => usbreset::run(&a.device, a.method)
+            .map_err(|e| io::Error::new(e.kind(), format!("usb-reset: {}: {e}", a.device.display()))),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

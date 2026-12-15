@@ -269,9 +269,17 @@ The unit sets `WatchdogSec=20s`. A stall that begins at t0 stops the keep-alives
 
 **Limits.**
 
-- A restart does not revive such a display. In §10.8 two new processes blocked again in INIT; only a re-plug helped. The watchdog therefore makes the fault visible and restarts the daemon, but the recovery of the device is still manual.
+- A restart does not revive such a display. In §10.8 two new processes blocked again in INIT; only a re-plug helped. The watchdog therefore makes the fault visible and restarts the daemon, but the recovery of the device is still manual: a re-plug, or `lcdd usb-reset` (below).
 - A process that ends while the worker is blocked does not exit at once: closing the tty waits for the unsent data up to the port's `closing_wait`, 30 s by default (`TIOCGSERIAL` on the module: `closing_wait=30.00 s`). `SIGKILL` does not shorten that wait (§10.8). Changing `closing_wait` needs `CAP_SYS_ADMIN`, so the daemon cannot do it itself.
 - A display that stops taking data while nothing is drawn is noticed with the next flush.
+
+**Re-enumeration (`lcdd usb-reset`).** A re-enumeration of the USB device makes the tty hang up: a blocked `write()` or `tcdrain()` returns (in §10.8 at the re-plug the next write failed with `EIO`), the worker disconnects and reconnects as after a re-plug (§4.3), and the process keeps running, so `closing_wait` does not matter. The root hub of the tested port cannot switch its power (§10.8), so a power cycle like a re-plug is not available there; sysfs offers two re-enumerations without one. `lcdd usb-reset DEVICE` (`src/usbreset.rs`, std only) does either, as root:
+
+1. Resolve `DEVICE` (e.g. its `/dev/serial/by-path/` name) to the tty, `/sys/class/tty/<tty>/device` to the USB interface, and its parent to the USB device (`2-4`). Refuse any USB ID but `1a86:5722`.
+2. `--method port` (default): write `1` to `disable` of the device's port (`…/2-0:1.0/usb2-port4`) and of its USB 3 peer (`peer`, the same connector), the peer first; after 2 s write `0`, the USB 2 port first, as uhubctl does. The device disconnects and enumerates again; this was the method after which the module answered the first HELLO (§10.8). `--method authorized`: `authorized` 0, after 2 s 1; the device is deconfigured and configured again without a reset of the port.
+3. Wait up to 15 s for `DEVICE` to exist again and report the time.
+
+Whether either method revives a display whose firmware takes no data is not known yet: both were tested only on a working display. The command is therefore a manual tool; running it automatically on a stall is a later step.
 
 ## 5. Diff → rectangles
 
@@ -748,7 +756,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | File | Content | State |
 |---|---|---|
 | `src/lib.rs` | library crate shared by both binaries (daemon and the types used by the bridge) | done |
-| `src/main.rs` | `lcdd` binary: daemon, bench, probe | done |
+| `src/main.rs` | `lcdd` binary: daemon, `usb-reset`, bench, probe | done |
 | `src/bin/lcdd-mcp/main.rs` | MCP bridge: stdio ↔ REST | done, e2e-tested |
 | `src/bin/lcdd-mcp/mcp.rs` | MCP dispatcher, trait `Lcd`, tool definitions | done, tests (mock `Lcd`) |
 | `src/bin/lcdd-mcp/client.rs` | `HttpLcd`: `Lcd` over the REST API, minimal HTTP/1.1 client | done, tests |
@@ -763,6 +771,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/signal.rs` | `SIGTERM`/`SIGINT` as a future (§4.6) | done, e2e-tested |
 | `src/notify.rs` | systemd notifications (`sd_notify` protocol), watchdog interval (§4.8) | done, tests, e2e-tested |
 | `src/watchdog.rs` | health monitor: stall of the serial worker, `STATUS=`, `WATCHDOG=1` (§4.8) | done, tests, e2e-tested |
+| `src/usbreset.rs` | `lcdd usb-reset`: re-enumeration of the display's USB device through sysfs (§4.8) | done, tests (fake sysfs tree); run on hardware only as the manual equivalent (§10.8) |
 | `src/service.rs` | async service layer (`Service`), waiting for flushes, decoding and encoding off the runtime threads, types shared with the MCP bridge, color and image-format parsing | done, tests |
 | `src/http.rs` | tokio runtime and its shutdown, accept loop and connection limit, hyper server settings, REST routes, body limits, validation, Origin/Host checks | done, tests |
 | `build.rs` | embeds the short git commit hash for `--version` (`LCDD_GIT_HASH`) | done |

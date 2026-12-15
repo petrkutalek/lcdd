@@ -4,9 +4,11 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use crate::service::parse_rgb;
+use crate::usbreset::Method;
 
 pub const USAGE: &str = "\
 usage: lcdd [OPTIONS] <DEVICE>
+       lcdd usb-reset [--method port|authorized] <DEVICE>
        lcdd bench [--brightness 0..100] <DEVICE>
        lcdd probe [--brightness 0..100] <DEVICE>
 
@@ -24,6 +26,11 @@ options:
                            keep         leave the last content on
   --help                 show this help
   --version              show the version
+
+usb-reset: re-enumerate the display's USB device through sysfs (as root), for a display
+that has stopped taking data; the running daemon reconnects by itself
+  --method port          disable and enable the USB port (default)
+  --method authorized    deauthorize and authorize the USB device
 
 subcommands (only in builds with the cargo feature hw-tests):
   bench   measure throughput and per-command overhead
@@ -63,10 +70,18 @@ pub struct ToolArgs {
     pub brightness: u8,
 }
 
+/// Arguments of `usb-reset`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UsbResetArgs {
+    pub device: PathBuf,
+    pub method: Method,
+}
+
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Daemon(DaemonArgs),
+    UsbReset(UsbResetArgs),
     Bench(ToolArgs),
     Probe(ToolArgs),
     Help,
@@ -77,6 +92,7 @@ pub enum Command {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sub {
     Daemon,
+    UsbReset,
     Bench,
     Probe,
 }
@@ -85,6 +101,7 @@ enum Sub {
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
     let mut it = args.into_iter().peekable();
     let sub = match it.peek().map(String::as_str) {
+        Some("usb-reset") => Sub::UsbReset,
         Some("bench") => Sub::Bench,
         Some("probe") => Sub::Probe,
         _ => Sub::Daemon,
@@ -93,6 +110,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
         it.next();
     }
     let daemon = sub == Sub::Daemon;
+    let tool = matches!(sub, Sub::Bench | Sub::Probe);
 
     let mut device: Option<PathBuf> = None;
     let mut listen: Option<SocketAddr> = None;
@@ -100,12 +118,13 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     let mut background: Option<(u8, u8, u8)> = None;
     let mut initial_power: Option<InitialPower> = None;
     let mut on_exit: Option<OnExit> = None;
+    let mut method: Option<Method> = None;
 
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(Command::Help),
             "--version" | "-V" => return Ok(Command::Version),
-            "--brightness" => set(&mut brightness, &arg, parse_brightness(&value(&mut it, &arg)?)?)?,
+            "--brightness" if daemon || tool => set(&mut brightness, &arg, parse_brightness(&value(&mut it, &arg)?)?)?,
             "--listen" if daemon => {
                 let v = value(&mut it, &arg)?;
                 let addr = v.parse().map_err(|_| format!("--listen: invalid address '{v}'"))?;
@@ -132,6 +151,15 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 };
                 set(&mut on_exit, &arg, mode)?;
             }
+            "--method" if sub == Sub::UsbReset => {
+                let v = value(&mut it, &arg)?;
+                let m = match v.as_str() {
+                    "port" => Method::Port,
+                    "authorized" => Method::Authorized,
+                    _ => return Err(format!("--method: expected port|authorized, got '{v}'")),
+                };
+                set(&mut method, &arg, m)?;
+            }
             s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
             _ => {
                 if device.is_some() {
@@ -145,6 +173,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     let device = device.ok_or("missing <DEVICE>")?;
     let brightness = brightness.unwrap_or(50);
     Ok(match sub {
+        Sub::UsbReset => Command::UsbReset(UsbResetArgs { device, method: method.unwrap_or(Method::Port) }),
         Sub::Bench => Command::Bench(ToolArgs { device, brightness }),
         Sub::Probe => Command::Probe(ToolArgs { device, brightness }),
         Sub::Daemon => Command::Daemon(DaemonArgs {
@@ -275,6 +304,25 @@ mod tests {
     }
 
     #[test]
+    fn usb_reset() {
+        assert_eq!(
+            p(&["usb-reset", "/dev/x"]).unwrap(),
+            Command::UsbReset(UsbResetArgs { device: "/dev/x".into(), method: Method::Port })
+        );
+        assert_eq!(
+            p(&["usb-reset", "--method", "authorized", "/dev/x"]).unwrap(),
+            Command::UsbReset(UsbResetArgs { device: "/dev/x".into(), method: Method::Authorized })
+        );
+        assert!(p(&["usb-reset", "--method", "power", "/dev/x"]).is_err());
+        assert!(p(&["usb-reset", "--method", "port", "--method", "port", "/dev/x"]).is_err());
+        assert!(p(&["usb-reset", "--brightness", "10", "/dev/x"]).is_err());
+        assert!(p(&["usb-reset", "--listen", "127.0.0.1:1", "/dev/x"]).is_err());
+        assert!(p(&["usb-reset"]).is_err());
+        assert!(p(&["--method", "port", "/dev/x"]).is_err());
+        assert!(p(&["bench", "--method", "port", "/dev/x"]).is_err());
+    }
+
+    #[test]
     fn errors() {
         assert!(p(&[]).is_err());
         assert!(p(&["/a", "/b"]).is_err());
@@ -318,9 +366,13 @@ mod tests {
         // "off" is checked with the power modes above
         assert!(man.contains(".B keep\n"), "keep not in lcdd.8");
         assert!(completion.contains("'off keep'"), "exit modes in the bash completion");
-        for sub in ["bench", "probe"] {
-            assert!(man.contains(&format!(".B {sub}\n")), "{sub} not in lcdd.8");
+        for sub in ["bench", "probe", "usb-reset"] {
+            assert!(man.contains(&format!(".B {}\n", sub.replace('-', "\\-"))), "{sub} not in lcdd.8");
             assert!(completion.contains(sub), "{sub} not in the bash completion");
         }
+        for m in ["port", "authorized"] {
+            assert!(man.contains(&format!(".B \\-\\-method {m}\n")), "--method {m} not in lcdd.8");
+        }
+        assert!(completion.contains("'port authorized'"), "methods in the bash completion");
     }
 }

@@ -179,6 +179,7 @@ When the key expires, extend it (`gpg --quick-set-expire FINGERPRINT 2y`) and ex
 
 ```
 lcdd [OPTIONS] <DEVICE>
+lcdd usb-reset [--method port|authorized] <DEVICE>
 lcdd bench [--brightness 0..100] <DEVICE>     (feature hw-tests)
 lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 ```
@@ -194,7 +195,15 @@ lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 
 The same reference, with exit codes, is in the man pages `lcdd(8)` and `lcdd-mcp(1)` ([contrib/man/](contrib/man/), see [Install](#install)).
 
-All configuration comes from the command line. The daemon reads no configuration file and no environment variables. At runtime it opens only the serial device and the listening socket.
+All configuration comes from the command line. The daemon reads no configuration file; the only environment variables it reads are those of systemd (`NOTIFY_SOCKET`, `WATCHDOG_USEC`, `WATCHDOG_PID`, see [Readiness and watchdog](#readiness-and-watchdog)). At runtime it opens only the serial device, the listening socket and, under systemd, the notification socket.
+
+### USB reset
+
+```bash
+sudo lcdd usb-reset /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
+```
+
+For a display whose firmware has stopped taking data while it stays on USB ([docs/QUIRKS.md](docs/QUIRKS.md) item 9): re-enumerates its USB device through sysfs, without a re-plug. `--method port` (default) disables the USB port and enables it again after 2 s; `--method authorized` deconfigures and configures the device. It needs root, refuses any USB device but `1a86:5722` and waits up to 15 s for the device to appear again. A running daemon notices the hang-up and reconnects by itself. Tested on hardware only on a working display; whether it revives a display in that state is not known yet ([docs/DESIGN.md §4.8](docs/DESIGN.md#48-watchdog)).
 
 ### Benchmark
 
@@ -405,7 +414,7 @@ The HTTP API has **no authentication and no TLS**. With this unit, every host in
 
 - `Type=notify`: the daemon reports to systemd when it listens (`READY=1`) and shows the device state in `systemctl status` (`Status: "connected (USBMONITOR_3_5)"`, `"waiting for the device"`).
 - `WatchdogSec=20s`: the display's firmware can stop taking data while it stays on USB ([docs/QUIRKS.md](docs/QUIRKS.md) item 9). The daemon then blocks in a write without a timeout. It logs `serial worker stalled` after 10 s, `GET /status` reports `"stalled": true` in `worker`, and the keep-alives to systemd stop, so systemd aborts and restarts the daemon at the latest 30 s after the stall began.
-- A restart alone does not revive such a display; it needs a re-plug ([docs/DESIGN.md §4.8](docs/DESIGN.md#48-watchdog)). The old process may take up to 30 s to end, because closing the tty waits for the data the device does not take.
+- A restart alone does not revive such a display; it needs a re-plug, or try [`lcdd usb-reset`](#usb-reset) ([docs/DESIGN.md §4.8](docs/DESIGN.md#48-watchdog)). The old process may take up to 30 s to end, because closing the tty waits for the data the device does not take.
 
 ### After a system resume
 

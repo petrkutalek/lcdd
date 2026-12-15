@@ -570,7 +570,15 @@ A display that stops taking data (DESIGN §10.8) cannot be provoked on purpose. 
 
 1. Save the log: `journalctl -u lcdd -o short-precise --no-pager | tail -50`. Expected: `serial worker stalled: no progress for 10 s in phase …`, then within 20 s `Watchdog timeout` from systemd and a restart.
 2. Record where the worker blocks: as root, `cat /proc/$(systemctl show -p MainPID --value lcdd)/task/*/stack`.
-3. Try a re-enumeration without a re-plug and note whether the display recovers: first `authorized` (0, then 1) of the USB device in `/sys/bus/usb/devices/`, then the port's `disable` (1, then 0).
+3. Try a re-enumeration without a re-plug and note whether the display recovers within about 10 s (log `device hung up`, then `connected to …`): first `sudo lcdd usb-reset --method authorized DEVICE`, then, if it did not help, `sudo lcdd usb-reset DEVICE` (port disabled and enabled). Re-plug only if neither helped.
+
+`lcdd usb-reset` on a working display checks the mechanism (it does not show that it revives a display that takes no data):
+
+```bash
+sudo lcdd usb-reset /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
+```
+
+Expected: `disabling …usb2-port4 and …usb3-port4 for 2 s` (no peer on some machines), no warning that the device is still present, `is back as /dev/ttyACM0 after` about 3000–5000 ms; in the daemon's log `device hung up`, then `connected to … (USBMONITOR_3_5)`. The same with `--method authorized`.
 
 ### 8.18 What to report
 
@@ -583,5 +591,5 @@ A display that stops taking data (DESIGN §10.8) cannot be provoked on purpose. 
 - For USB packets (§8.13): the list of URB lengths.
 - For sustained load (§8.14): every change of power or brightness, and every area drawn wrong, with the time; for `17_command_codes`, the ticked bands that differ from the neighbor in the table.
 - For the reset (§8.15): the log lines, the time, whether the tty name changed, whether drawing works afterwards, and what the display showed after resume with and without the reset.
-- For the watchdog (§8.17): the `systemctl status` line `Status:`, `WatchdogTimestampMonotonic` before and after, `NRestarts`; for a display that stopped taking data, the log, the stacks and which re-enumeration helped.
+- For the watchdog (§8.17): the `systemctl status` line `Status:`, `WatchdogTimestampMonotonic` before and after, `NRestarts`; the output of `lcdd usb-reset` for both methods; for a display that stopped taking data, the log, the stacks and which re-enumeration helped.
 - Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).
