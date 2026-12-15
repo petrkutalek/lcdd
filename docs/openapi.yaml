@@ -300,7 +300,7 @@ components:
           description: milliseconds since the worker last made progress; below about 1000 while idle
         stalled:
           type: boolean
-          description: no progress for 10 s; the device has typically stopped taking data, only a re-plug ends it
+          description: no progress for 10 s; the device has typically stopped taking data, a re-plug or lcdd usb-reset ends it
     Stats:
       type: object
       required: [flushes, commands, bytes, connects, resets, hello_unanswered, last_flush]
@@ -313,7 +313,7 @@ components:
         hello_unanswered:
           type: integer
           minimum: 0
-          description: HELLOs without a reply within 1 s at (re)connect; each is sent again, up to 3 times
+          description: HELLOs without a reply within 1 s at (re)connect; HELLO is sent up to 3 times in all
         last_flush: { $ref: "#/components/schemas/FlushReport" }
     Status:
       type: object

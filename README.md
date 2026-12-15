@@ -360,7 +360,7 @@ The separate binary `lcdd-mcp` is an MCP server that bridges MCP clients to the 
 
 | Tool | Purpose |
 |---|---|
-| `get_status` | connection, power, brightness, statistics |
+| `get_status` | connection, power, brightness, statistics, stall of the serial worker |
 | `get_screenshot` | current content as a PNG image, so the model can see the display |
 | `set_power`, `set_brightness` | on/off, brightness 0..100 |
 | `draw_image` | base64 PNG/JPEG into `x, y, w, h` (exact size, no scaling) |

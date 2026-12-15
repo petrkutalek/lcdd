@@ -799,6 +799,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/watchdog.rs` | health monitor: stall of the serial worker, `STATUS=`, `WATCHDOG=1` (§4.8) | done, tests, e2e-tested |
 | `src/usbreset.rs` | `lcdd usb-reset`: re-enumeration of the display's USB device through sysfs (§4.8) | done, tests (fake sysfs tree); run on hardware only as the manual equivalent (§10.8) |
 | `src/stallfile.rs` | stall file of `--stall-file`, read by `usb-reset --stall-file` (§4.8) | done, tests, e2e-tested |
+| `src/testutil.rs` | helpers for unit tests (temporary directory) | done |
 | `src/service.rs` | async service layer (`Service`), waiting for flushes, decoding and encoding off the runtime threads, types shared with the MCP bridge, color and image-format parsing | done, tests |
 | `src/http.rs` | tokio runtime and its shutdown, accept loop and connection limit, hyper server settings, REST routes, body limits, validation, Origin/Host checks | done, tests |
 | `build.rs` | embeds the short git commit hash for `--version` (`LCDD_GIT_HASH`) | done |
