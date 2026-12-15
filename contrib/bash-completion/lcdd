@@ -36,6 +36,10 @@ _lcdd()
         --background)
             return
             ;;
+        --stall-file)
+            [[ $sub == "" || $sub == usb-reset ]] && _filedir
+            return
+            ;;
         --listen)
             if [[ -z $sub ]]; then
                 COMPREPLY=($(compgen -W '127.0.0.1:8523 0.0.0.0:8523 [::1]:8523 [::]:8523' -- "$cur"))
@@ -57,7 +61,7 @@ _lcdd()
             continue
         fi
         case ${words[i]} in
-            --listen | --brightness | --background | --initial-power | --on-exit | --method)
+            --listen | --brightness | --background | --initial-power | --on-exit | --method | --stall-file)
                 seen[${words[i]}]=1
                 skip=1
                 ;;
@@ -71,10 +75,13 @@ _lcdd()
         esac
     done
 
+    # usb-reset takes either the device or --stall-file
+    [[ $sub == usb-reset && -n $have_device ]] && seen[--stall-file]=1
+
     if [[ $cur == -* ]]; then
         local opts="--brightness" o
-        [[ -z $sub ]] && opts+=" --listen --background --initial-power --on-exit"
-        [[ $sub == usb-reset ]] && opts="--method"
+        [[ -z $sub ]] && opts+=" --listen --background --initial-power --on-exit --stall-file"
+        [[ $sub == usb-reset ]] && opts="--method --stall-file"
         local avail=""
         for o in $opts; do
             [[ -z ${seen[$o]-} ]] && avail+=" $o"
@@ -84,7 +91,8 @@ _lcdd()
         return
     fi
 
-    [[ -n $have_device ]] && return
+    # usb-reset takes the device from --stall-file instead
+    [[ -n $have_device || ($sub == usb-reset && -n ${seen[--stall-file]-}) ]] && return
 
     if ((cword == 1)); then
         COMPREPLY=($(compgen -W 'bench probe usb-reset' -- "$cur"))

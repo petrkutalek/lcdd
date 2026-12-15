@@ -1,0 +1,13 @@
+[Unit]
+Description=Recovery of a stalled lcdd display: watch for the stall file
+Documentation=man:lcdd(8)
+
+[Path]
+# lcdd.service creates this file (--stall-file) when its serial worker has made no
+# progress for 10 s, and removes it when the worker makes progress again
+PathExists=/run/lcdd/stalled
+Unit=lcdd-recover.service
+
+[Install]
+# started and stopped together with the daemon
+WantedBy=lcdd.service

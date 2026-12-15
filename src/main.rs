@@ -2,11 +2,12 @@ use std::io;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use lcdd::cli::{self, Command, DaemonArgs, InitialPower, OnExit};
+use lcdd::cli::{self, Command, DaemonArgs, InitialPower, OnExit, ResetTarget};
 use lcdd::constants::{DISPLAY, SPLASH_PNG, STOP_TIMEOUT};
 use lcdd::fb::Framebuffer;
 use lcdd::notify::{self, Notifier};
 use lcdd::proto::Rect;
+use lcdd::stallfile::StallFile;
 use lcdd::worker::{self, Power, Shared, State};
 #[cfg(feature = "hw-tests")]
 use lcdd::{bench, probe};
@@ -42,8 +43,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         Command::Daemon(a) => daemon(a),
-        Command::UsbReset(a) => usbreset::run(&a.device, a.method)
-            .map_err(|e| io::Error::new(e.kind(), format!("usb-reset: {}: {e}", a.device.display()))),
+        Command::UsbReset(a) => match &a.target {
+            ResetTarget::Device(d) => usbreset::run(d, a.method),
+            ResetTarget::StallFile(f) => usbreset::run_stall_file(f, a.method),
+        }
+        .map_err(|e| {
+            let (ResetTarget::Device(p) | ResetTarget::StallFile(p)) = &a.target;
+            io::Error::new(e.kind(), format!("usb-reset: {}: {e}", p.display()))
+        }),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -76,6 +83,8 @@ fn daemon(a: DaemonArgs) -> io::Result<()> {
         InitialPower::Off => Power::Off,
         InitialPower::FirstImage => Power::OffUntilImage,
     };
+    // created while the serial worker is stalled, for lcdd usb-reset --stall-file
+    let stall_file = a.stall_file.as_deref().map(|p| StallFile::new(p, &a.device)).transpose()?.map(Arc::new);
     let shared = Arc::new(Shared::new(State::new(desired, power, a.brightness)));
     let service = Arc::new(service::Service::new(Arc::clone(&shared)));
 
@@ -91,7 +100,7 @@ fn daemon(a: DaemonArgs) -> io::Result<()> {
         if let Some(w) = watchdog_interval {
             eprintln!("lcdd: systemd watchdog interval {} ms", w.as_millis());
         }
-        tokio::spawn(watchdog::run(Arc::clone(&shared), notifier.clone(), watchdog_interval));
+        tokio::spawn(watchdog::run(Arc::clone(&shared), notifier.clone(), watchdog_interval, stall_file.clone()));
         Ok(())
     };
     let name = http::serve(service, a.listen, signal::stop_requested(), ready)?;
@@ -104,6 +113,11 @@ fn daemon(a: DaemonArgs) -> io::Result<()> {
     }
     if !shared.stop(a.on_exit == OnExit::Off, STOP_TIMEOUT) {
         eprintln!("lcdd: serial worker did not finish within {} s; exiting", STOP_TIMEOUT.as_secs());
+    }
+    if let Some(f) = &stall_file
+        && let Err(e) = f.remove()
+    {
+        eprintln!("lcdd: cannot remove the stall file {}: {e}", f.path().display());
     }
     Ok(())
 }

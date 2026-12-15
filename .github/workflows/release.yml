@@ -89,7 +89,7 @@ jobs:
           name=lcdd-${GITHUB_REF_NAME#v}-linux-${{ matrix.arch }}
           mkdir "$name"
           cp target/${{ matrix.target }}/release/lcdd target/${{ matrix.target }}/release/lcdd-mcp \
-             LICENSE README.md CHANGELOG.md contrib/lcdd.service "$name"/
+             LICENSE README.md CHANGELOG.md contrib/lcdd.service contrib/lcdd-recover.path contrib/lcdd-recover.service "$name"/
           cp -r contrib/man contrib/bash-completion "$name"/
           tar -czf "$name.tar.gz" --owner=0 --group=0 "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"

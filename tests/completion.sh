@@ -52,23 +52,26 @@ expect() {
     fi
 }
 
-expect _lcdd 'lcdd --' --brightness --listen --background --initial-power --on-exit --help --version
+expect _lcdd 'lcdd --' --brightness --listen --background --initial-power --on-exit --stall-file --help --version
 expect _lcdd 'lcdd --b' --brightness --background
-expect _lcdd 'lcdd --brightness 30 --' --listen --background --initial-power --on-exit
+expect _lcdd 'lcdd --brightness 30 --' --listen --background --initial-power --on-exit --stall-file
 expect _lcdd 'lcdd --initial-power ' off on first-image splash
 expect _lcdd 'lcdd --initial-power f' first-image
 expect _lcdd 'lcdd --on-exit ' off keep
-expect _lcdd 'lcdd --on-exit off --' --brightness --listen --background --initial-power
+expect _lcdd 'lcdd --on-exit off --' --brightness --listen --background --initial-power --stall-file
 expect _lcdd 'lcdd --listen 127' 127.0.0.1:8523
 expect _lcdd 'lcdd --listen 127.0.0.1:' 8523
 expect _lcdd 'lcdd --background '
 expect _lcdd 'lcdd --brightness 10' 10 100
 expect _lcdd 'lcdd be' bench
 expect _lcdd 'lcdd us' usb-reset
-expect _lcdd 'lcdd usb-reset --' --method
+expect _lcdd 'lcdd usb-reset --' --method --stall-file
 expect _lcdd 'lcdd usb-reset --method ' port authorized
 expect _lcdd 'lcdd usb-reset --method a' authorized
-expect _lcdd 'lcdd usb-reset --method port --'
+expect _lcdd 'lcdd usb-reset --method port --' --stall-file
+expect _lcdd 'lcdd usb-reset --stall-file /run/lcdd/stalled --' --method
+expect _lcdd 'lcdd usb-reset --stall-file /run/lcdd/stalled '
+expect _lcdd 'lcdd bench --stall-file '
 expect _lcdd 'lcdd usb-reset --brightness '
 expect _lcdd 'lcdd --method '
 expect _lcdd 'lcdd bench --method '
@@ -99,7 +102,10 @@ expect _lcdd "lcdd --listen 0.0.0.0:8523 $tmp/o" "$tmp/other"
 expect _lcdd "lcdd bench $tmp/o" "$tmp/other"
 # no second device; options may follow the device
 expect _lcdd "lcdd $tmp/other "
-expect _lcdd "lcdd $tmp/other --" --brightness --listen --background --initial-power --on-exit
+expect _lcdd "lcdd $tmp/other --" --brightness --listen --background --initial-power --on-exit --stall-file
+expect _lcdd "lcdd usb-reset $tmp/other --" --method
+expect _lcdd "lcdd --stall-file $tmp/o" "$tmp/other"
+expect _lcdd "lcdd usb-reset --stall-file $tmp/o" "$tmp/other"
 
 if ((fails)); then
     echo "$fails completion test(s) failed"

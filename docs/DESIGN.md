@@ -269,7 +269,7 @@ The unit sets `WatchdogSec=20s`. A stall that begins at t0 stops the keep-alives
 
 **Limits.**
 
-- A restart does not revive such a display. In §10.8 two new processes blocked again in INIT; only a re-plug helped. The watchdog therefore makes the fault visible and restarts the daemon, but the recovery of the device is still manual: a re-plug, or `lcdd usb-reset` (below).
+- A restart does not revive such a display. In §10.8 two new processes blocked again in INIT; only a re-plug helped. The watchdog therefore makes the fault visible and restarts the daemon; the device itself needs a re-plug or a re-enumeration: `lcdd usb-reset`, by hand or automatically (both below).
 - A process that ends while the worker is blocked does not exit at once: closing the tty waits for the unsent data up to the port's `closing_wait`, 30 s by default (`TIOCGSERIAL` on the module: `closing_wait=30.00 s`). `SIGKILL` does not shorten that wait (§10.8). Changing `closing_wait` needs `CAP_SYS_ADMIN`, so the daemon cannot do it itself.
 - A display that stops taking data while nothing is drawn is noticed with the next flush.
 
@@ -279,7 +279,31 @@ The unit sets `WatchdogSec=20s`. A stall that begins at t0 stops the keep-alives
 2. `--method port` (default): write `1` to `disable` of the device's port (`…/2-0:1.0/usb2-port4`) and of its USB 3 peer (`peer`, the same connector), the peer first; after 2 s write `0`, the USB 2 port first, as uhubctl does. The device disconnects and enumerates again; this was the method after which the module answered the first HELLO (§10.8). `--method authorized`: `authorized` 0, after 2 s 1; the device is deconfigured and configured again without a reset of the port.
 3. Wait up to 15 s for `DEVICE` to exist again and report the time.
 
-Whether either method revives a display whose firmware takes no data is not known yet: both were tested only on a working display. The command is therefore a manual tool; running it automatically on a stall is a later step.
+Whether either method revives a display whose firmware takes no data is not known yet: both were tested only on a working display.
+
+**Automatic recovery.** With `--stall-file PATH` the monitor creates `PATH` when a stall begins and removes it when the stall ends (`src/stallfile.rs`). The file holds the absolute device path and a newline; it is written under `PATH.tmp` and renamed, so a reader never sees it half written. The daemon also removes it at start (left from a run that was killed) and when it stops. It checks at start that the directory exists and fails otherwise, but it does not create the file then: that would start a recovery.
+
+The units in `contrib/` connect it to `lcdd usb-reset`:
+
+| Unit | Runs as | Does |
+|---|---|---|
+| `lcdd.service` | dynamic user | `RuntimeDirectory=lcdd` (removed when the daemon stops), `--stall-file /run/lcdd/stalled` |
+| `lcdd-recover.path` | | `PathExists=/run/lcdd/stalled` starts `lcdd-recover.service`; `WantedBy=lcdd.service` |
+| `lcdd-recover.service` | root | `Type=oneshot`, `lcdd usb-reset --stall-file /run/lcdd/stalled`; `StartLimitBurst=3` in 30 min |
+
+`usb-reset --stall-file` reads the device path and removes the file before the re-enumeration; without the file it exits with 0 (the stall ended meanwhile). The removal matters for `PathExists=`: systemd starts the service again as soon as it ends while the path still exists. A display that stays stalled after a reset is therefore not reset again at once; the next attempt follows the next stall, at the earliest when the watchdog has restarted the daemon (≤ 30 s) and the new process has stalled (10 s more). After 3 attempts in 30 min the start limit fails `lcdd-recover.path`, which then stops watching until `systemctl reset-failed`; the watchdog keeps restarting the daemon.
+
+Timeline of a stall that a re-enumeration ends, as designed (not run on a stalled display yet):
+
+| t | Event |
+|---|---|
+| t0 | the last progress of the worker, which then blocks in `write()`/`tcdrain()` |
+| t0 + 10 s | stall: log, `STATUS=`, keep-alives stop, `/run/lcdd/stalled` created; systemd starts `lcdd-recover.service` |
+| ≈ t0 + 10 s | `usb-reset` removes the file and disables the port: hang-up, the blocked call returns, the worker counts as not stalled (`connect`) |
+| t0 + 12 s | ports enabled; the device enumerates again in 3–4 s (§10.8), the worker reconnects, the keep-alives have resumed |
+| t0 + 30 s | the watchdog would have aborted the daemon; with the recovery it does not |
+
+The service runs as root because the sysfs attributes belong to root, with `CapabilityBoundingSet=CAP_DAC_OVERRIDE` (the stall file belongs to the daemon's dynamic user, mode 0600), no network and a read-only file system apart from `/sys`, `/dev`, `/proc` and `/run/lcdd`. It cannot use `ProtectKernelTunables=` (read-only `/sys`) or `PrivateDevices=` (no `/dev/serial/`). The daemon's user can write any absolute path into the stall file; `usb-reset` acts on it only if it is a tty of a USB device with the ID `1a86:5722`, so the worst it can cause is a re-enumeration of such a display.
 
 ## 5. Diff → rectangles
 
@@ -355,7 +379,9 @@ The server speaks HTTP/1.1 only (`hyper::server::conn::http1`). Client-facing de
 
 ```
 lcdd [--listen ADDR:PORT] [--brightness 0..100] [--background RRGGBB]
-     [--initial-power off|on|first-image|splash] [--on-exit off|keep] <DEVICE>
+     [--initial-power off|on|first-image|splash] [--on-exit off|keep]
+     [--stall-file PATH] <DEVICE>
+lcdd usb-reset [--method port|authorized] <DEVICE | --stall-file PATH>
 lcdd bench [--brightness 0..100] <DEVICE>
 lcdd probe [--brightness 0..100] <DEVICE>
 ```
@@ -374,7 +400,7 @@ The parser uses std only. Unknown options, duplicated options, missing or out-of
 - Bounded resources: 4 threads at rest (main, serial worker, 2 runtime workers), at most 4 more while images are decoded or PNGs encoded. The unit sets `TasksMax=16`.
 - Browser protection: `Origin` and `Host` checks, plus required content types (§6).
 - No `unsafe` in lcdd. termios goes through the safe `rustix` API.
-- No file access at runtime. Besides the device and the listening socket, the daemon uses only systemd's notification socket, when `$NOTIFY_SOCKET` is set (§4.8). That allows the strict systemd sandbox of `contrib/lcdd.service`:
+- No file access at runtime. Besides the device and the listening socket, the daemon uses only systemd's notification socket, when `$NOTIFY_SOCKET` is set, and the stall file of `--stall-file` (§4.8). That allows the strict systemd sandbox of `contrib/lcdd.service`:
   - `ProtectSystem=strict`,
   - `DevicePolicy=closed` with `DeviceAllow=char-ttyACM rw` (`PrivateDevices=yes` would hide the tty),
   - `IPAddressDeny=any` with `IPAddressAllow=` for `localhost` and `192.168.0.0/16`,
@@ -772,6 +798,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/notify.rs` | systemd notifications (`sd_notify` protocol), watchdog interval (§4.8) | done, tests, e2e-tested |
 | `src/watchdog.rs` | health monitor: stall of the serial worker, `STATUS=`, `WATCHDOG=1` (§4.8) | done, tests, e2e-tested |
 | `src/usbreset.rs` | `lcdd usb-reset`: re-enumeration of the display's USB device through sysfs (§4.8) | done, tests (fake sysfs tree); run on hardware only as the manual equivalent (§10.8) |
+| `src/stallfile.rs` | stall file of `--stall-file`, read by `usb-reset --stall-file` (§4.8) | done, tests, e2e-tested |
 | `src/service.rs` | async service layer (`Service`), waiting for flushes, decoding and encoding off the runtime threads, types shared with the MCP bridge, color and image-format parsing | done, tests |
 | `src/http.rs` | tokio runtime and its shutdown, accept loop and connection limit, hyper server settings, REST routes, body limits, validation, Origin/Host checks | done, tests |
 | `build.rs` | embeds the short git commit hash for `--version` (`LCDD_GIT_HASH`) | done |
@@ -779,6 +806,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/probe.rs` | interactive hardware checks (feature `hw-tests`) | done |
 | `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp`, `POST /reset` with a simulated re-enumeration, the stop (`--on-exit`) and the systemd notifications with a display that stops reading; one keep-alive connection for its requests | done |
 | `contrib/lcdd.service` | hardened systemd unit (README, systemd) | done, run on hardware (§10.6) |
+| `contrib/lcdd-recover.path`, `contrib/lcdd-recover.service` | automatic recovery of a stalled display (§4.8) | done, `systemd-analyze verify`; not run on hardware |
 | `contrib/arch/` | Arch Linux package: `PKGBUILD` (latest signed release tag), `lcdd.install`, `Makefile`, signing keys in `keys/pgp/` | done |
 | `contrib/man/lcdd.8`, `contrib/man/lcdd-mcp.1` | man pages (man(7) macros) | done, `mandoc -T lint`; options and version checked by `cargo test` |
 | `contrib/bash-completion/lcdd`, `contrib/bash-completion/lcdd-mcp` | bash completions (need the `bash-completion` package) | done, `tests/completion.sh`; options checked by `cargo test` |
