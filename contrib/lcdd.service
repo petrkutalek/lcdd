@@ -14,10 +14,20 @@ After=network.target
 After=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
 
 [Service]
-Type=exec
-ExecStart=/usr/local/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
+# READY=1 once the address is bound; STATUS= shows the device state in systemctl status
+Type=notify
+ExecStart=/usr/local/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --stall-file /run/lcdd/stalled /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
 Restart=always
 RestartSec=2
+# The daemon sends a keep-alive while its serial worker makes progress. A display whose
+# firmware stops taking data blocks the worker; after 10 s without progress the keep-alives
+# stop, and after WatchdogSec= more systemd aborts and restarts the daemon. A restart alone
+# does not revive such a display: it needs a re-plug (docs/DESIGN.md §4.8).
+WatchdogSec=20s
+# /run/lcdd/stalled exists while the serial worker is stalled; lcdd-recover.path then
+# starts lcdd-recover.service, which re-enumerates the display's USB device. The
+# directory belongs to the daemon's user and is removed when the daemon stops.
+RuntimeDirectory=lcdd
 
 DynamicUser=yes
 # group that owns /dev/ttyACM* (Debian/Ubuntu/Fedora: dialout, Arch: uucp)
@@ -51,8 +61,9 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
 
-# network: TCP on loopback and the local subnet; narrow the subnet to match yours
-RestrictAddressFamilies=AF_INET AF_INET6
+# network: TCP on loopback and the local subnet; narrow the subnet to match yours.
+# AF_UNIX only for the notifications to systemd (Type=notify, WatchdogSec=).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 IPAddressDeny=any
 IPAddressAllow=localhost
 IPAddressAllow=192.168.0.0/16

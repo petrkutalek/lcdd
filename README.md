@@ -95,7 +95,7 @@ They complete the options and their fixed values (`--initial-power` and `--on-ex
 
 ### Arch Linux
 
-[contrib/arch/PKGBUILD](contrib/arch/PKGBUILD) builds an x86_64 package of the latest release with `makepkg`: it clones the GitHub repository, takes the highest tag `vX.Y.Z` as `pkgver` and builds that tag. It runs the unit tests and installs the binaries to `/usr/bin`, the man pages, the bash completions, the unit file and the license. In the packaged unit the binary path is `/usr/bin/lcdd`, the group is `uucp` and `IPAddressAllow=` lists only `localhost`. The device and the network are set in a drop-in, which an upgrade keeps:
+[contrib/arch/PKGBUILD](contrib/arch/PKGBUILD) builds an x86_64 package of the latest release with `makepkg`: it clones the GitHub repository, takes the highest tag `vX.Y.Z` as `pkgver` and builds that tag. It runs the unit tests and installs the binaries to `/usr/bin`, the man pages, the bash completions, the unit files and the license. In the packaged unit the binary path is `/usr/bin/lcdd`, the group is `uucp` and `IPAddressAllow=` lists only `localhost`. The device and the network are set in a drop-in, which an upgrade keeps:
 
 ```bash
 cd contrib/arch && make install
@@ -111,7 +111,7 @@ After=dev-serial-by\x2dpath-pci\x2d0000:00:14.0\x2dusb\x2d0:4:1.0.device
 
 [Service]
 ExecStart=
-ExecStart=/usr/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
+ExecStart=/usr/bin/lcdd --listen 0.0.0.0:8523 --brightness 30 --stall-file /run/lcdd/stalled /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
 IPAddressAllow=192.168.1.0/24
 
 [Install]
@@ -123,6 +123,12 @@ Use your device path and its device unit (see [Install the unit](#install-the-un
 
 ```bash
 sudo systemctl enable --now lcdd.service
+```
+
+For the [automatic recovery](#automatic-recovery):
+
+```bash
+sudo systemctl enable --now lcdd-recover.path
 ```
 
 [contrib/arch/Makefile](contrib/arch/Makefile) wraps the commands: `make` builds the package, `make install` builds and installs it, `make srcinfo` writes `.SRCINFO` for the AUR, `make lint` runs `namcap`, `make clean` removes `build/` and `.SRCINFO`. makepkg runs in `build/` on a copy of the PKGBUILD, because it writes the `pkgver` of the release back into the file; the clone in `build/lcdd` is fetched again by the next build. After a new release, `make install` upgrades the package.
@@ -179,6 +185,7 @@ When the key expires, extend it (`gpg --quick-set-expire FINGERPRINT 2y`) and ex
 
 ```
 lcdd [OPTIONS] <DEVICE>
+lcdd usb-reset [--method port|authorized] <DEVICE | --stall-file PATH>
 lcdd bench [--brightness 0..100] <DEVICE>     (feature hw-tests)
 lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 ```
@@ -191,10 +198,21 @@ lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 | `--background RRGGBB` | `000000` | initial framebuffer color |
 | `--initial-power MODE` | `splash` | power after start: `off`, `on`, `first-image` (off until the first `/image` or `/fill` is drawn) or `splash` (on with the built-in splash screen) |
 | `--on-exit MODE` | `off` | power when the daemon stops on `SIGTERM` or `SIGINT`: `off` (finish the transfer in progress, switch the screen and backlight off) or `keep` (leave the last content on) |
+| `--stall-file PATH` | none | create `PATH`, holding the device path, while the serial worker is stalled; read by `lcdd usb-reset --stall-file` ([Automatic recovery](#automatic-recovery)) |
 
 The same reference, with exit codes, is in the man pages `lcdd(8)` and `lcdd-mcp(1)` ([contrib/man/](contrib/man/), see [Install](#install)).
 
-All configuration comes from the command line. The daemon reads no configuration file and no environment variables. At runtime it opens only the serial device and the listening socket.
+All configuration comes from the command line. The daemon reads no configuration file; the only environment variables it reads are those of systemd (`NOTIFY_SOCKET`, `WATCHDOG_USEC`, `WATCHDOG_PID`, see [Readiness and watchdog](#readiness-and-watchdog)). At runtime it opens only the serial device, the listening socket and, under systemd, the notification socket.
+
+### USB reset
+
+```bash
+sudo lcdd usb-reset /dev/serial/by-path/pci-0000:00:14.0-usb-0:4:1.0
+```
+
+For a display whose firmware has stopped taking data while it stays on USB ([docs/QUIRKS.md](docs/QUIRKS.md) item 9): re-enumerates its USB device through sysfs, without a re-plug. `--method port` (default) disables the USB port and enables it again after 2 s; `--method authorized` deconfigures and configures the device. It needs root, refuses any USB device but `1a86:5722` and waits up to 15 s for the device to appear again. A running daemon notices the hang-up and reconnects by itself. Tested on hardware only on a working display; whether it revives a display in that state is not known yet ([docs/DESIGN.md §4.8](docs/DESIGN.md#48-watchdog)).
+
+With `--stall-file PATH` instead of `DEVICE` it takes the device path from the daemon's stall file and removes the file; without the file it does nothing and exits with 0. systemd runs it this way in the [automatic recovery](#automatic-recovery).
 
 ### Benchmark
 
@@ -334,7 +352,7 @@ cargo build --locked --release && uv run tests/e2e.py target/release/lcdd
 
 `tests/completion.sh` calls the completion functions with prepared command lines, without a terminal. `cargo test` checks that every option in `--help` appears in the man page and the completion of each binary, and that the man pages carry the crate version.
 
-The end-to-end test starts the daemon against a simulated display on a pseudo-terminal. The simulated display decodes the protocol and keeps its own framebuffer. The test checks pixel equality with `/framebuffer`, command order around power on/off, the error codes, the HTTP connection limits (keep-alive, timeouts, body and header sizes, connection count), the MCP bridge (`lcdd-mcp`, which must be next to `lcdd`), reconnect after a simulated unplug, the splash screen, `POST /reset` with a simulated re-enumeration, and what the daemon sends when it stops (`--on-exit`).
+The end-to-end test starts the daemon against a simulated display on a pseudo-terminal. The simulated display decodes the protocol and keeps its own framebuffer. The test checks pixel equality with `/framebuffer`, command order around power on/off, the error codes, the HTTP connection limits (keep-alive, timeouts, body and header sizes, connection count), the MCP bridge (`lcdd-mcp`, which must be next to `lcdd`), reconnect after a simulated unplug, the splash screen, `POST /reset` with a simulated re-enumeration, what the daemon sends when it stops (`--on-exit`), and the systemd notifications (`READY=1`, `STATUS=`, `WATCHDOG=1`, `STOPPING=1`) with a simulated display that stops reading, which must stall the worker, stop the keep-alives and create the stall file (`--stall-file`) until it reads again.
 
 ## MCP
 
@@ -342,7 +360,7 @@ The separate binary `lcdd-mcp` is an MCP server that bridges MCP clients to the 
 
 | Tool | Purpose |
 |---|---|
-| `get_status` | connection, power, brightness, statistics |
+| `get_status` | connection, power, brightness, statistics, stall of the serial worker |
 | `get_screenshot` | current content as a PNG image, so the model can see the display |
 | `set_power`, `set_brightness` | on/off, brightness 0..100 |
 | `draw_image` | base64 PNG/JPEG into `x, y, w, h` (exact size, no scaling) |
@@ -401,6 +419,22 @@ The HTTP API has **no authentication and no TLS**. With this unit, every host in
 - `systemctl stop`, a restart and the shutdown of the computer send `SIGTERM`. With the default `--on-exit off` the daemon then switches the screen off and exits with status 0, within about 4 s at most (requests in progress get 1 s, a full frame in progress is completed). Many computers keep USB powered while off (standby power), so without this the display would stay lit with its last content.
 - `Restart=always` with `RestartSec=2` restarts the daemon if the process exits.
 
+### Readiness and watchdog
+
+- `Type=notify`: the daemon reports to systemd when it listens (`READY=1`) and shows the device state in `systemctl status` (`Status: "connected (USBMONITOR_3_5)"`, `"waiting for the device"`).
+- `WatchdogSec=20s`: the display's firmware can stop taking data while it stays on USB ([docs/QUIRKS.md](docs/QUIRKS.md) item 9). The daemon then blocks in a write without a timeout. It logs `serial worker stalled` after 10 s, `GET /status` reports `"stalled": true` in `worker`, and the keep-alives to systemd stop, so systemd aborts and restarts the daemon at the latest 30 s after the stall began.
+- A restart alone does not revive such a display; it needs a re-plug, or try [`lcdd usb-reset`](#usb-reset) ([docs/DESIGN.md §4.8](docs/DESIGN.md#48-watchdog)), which the [automatic recovery](#automatic-recovery) runs. The old process may take up to 30 s to end, because closing the tty waits for the data the device does not take.
+
+### Automatic recovery
+
+Optional, with the units [contrib/lcdd-recover.path](contrib/lcdd-recover.path) and [contrib/lcdd-recover.service](contrib/lcdd-recover.service):
+
+- `lcdd.service` runs the daemon with `--stall-file /run/lcdd/stalled` in `RuntimeDirectory=lcdd`. The file exists while the serial worker is stalled.
+- `lcdd-recover.path` starts `lcdd-recover.service` when the file appears. It runs `lcdd usb-reset --stall-file /run/lcdd/stalled` as root, which removes the file and re-enumerates the display's USB device; the daemon reconnects by itself, before the watchdog would restart it.
+- A display that is still stalled after a reset is not reset again at once; the next attempt follows the next stall, e.g. after the watchdog has restarted the daemon. After 3 runs in 30 min `lcdd-recover.path` fails and stops watching until `sudo systemctl reset-failed lcdd-recover.service lcdd-recover.path && sudo systemctl start lcdd-recover.path`.
+- The service runs as root with `CAP_DAC_OVERRIDE` only, no network and a read-only file system apart from `/sys`, `/dev`, `/proc` and `/run/lcdd`. Leave out `ProtectKernelTunables=` and `PrivateDevices=`: they hide what it writes and reads.
+- Whether a re-enumeration revives a display in this state is not known yet (HW-TESTING §8.17). Without these units nothing changes; the watchdog still restarts the daemon.
+
 ### After a system resume
 
 If the display shows wrong content after suspend or hibernation while the daemon keeps running (the device stayed on USB), a sleep hook can restart it with `POST /reset`; the daemon then reconnects and redraws everything. Not tested on hardware yet (HW-TESTING §8.15). Install as `/usr/lib/systemd/system-sleep/lcdd` and make it executable:
@@ -418,6 +452,7 @@ exit 0
 
 - `DynamicUser=yes` runs the daemon as a temporary unprivileged user. `SupplementaryGroups=` gives it access to the serial device: `dialout` on Debian, Ubuntu and Fedora, `uucp` on Arch.
 - `DevicePolicy=closed` with `DeviceAllow=char-ttyACM rw` permits ttyACM devices in addition to the standard pseudo-devices such as `/dev/null`.
+- `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`: TCP for the API, `AF_UNIX` only for the notifications to systemd. Without `AF_UNIX` the daemon cannot report `READY=1` and exits with an error.
 - The `Protect*`, `Restrict*`, capability and system call settings limit access to the file system and the kernel.
 - `TasksMax=16` and `MemoryMax=128M` limit resources. The daemon has a fixed number of threads: 4, and at most 8 while images are decoded, independent of the number of connections. At most 32 connections are open at a time, each with a request body of at most 2 MiB, so request bodies take at most 64 MiB.
 
@@ -471,6 +506,15 @@ udev also creates a by-path name with the USB revision (`...-usbv2-0:4:1.0`); th
    sudo systemctl daemon-reload
    sudo systemctl enable --now lcdd
    journalctl -u lcdd -f
+   ```
+
+6. Optional, the [automatic recovery](#automatic-recovery): copy the two units (in a release archive in the top directory) and enable the path unit. In `lcdd-recover.service` change the binary path if yours differs.
+
+   ```bash
+   sudo install -m 0644 contrib/lcdd-recover.path contrib/lcdd-recover.service /etc/systemd/system/
+   sudo systemd-analyze verify /etc/systemd/system/lcdd-recover.path /etc/systemd/system/lcdd-recover.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now lcdd-recover.path
    ```
 
 After changing `WantedBy=` in an already enabled unit, run `sudo systemctl daemon-reload && sudo systemctl reenable lcdd`.

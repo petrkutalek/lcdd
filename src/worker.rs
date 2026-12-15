@@ -5,6 +5,7 @@ use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::constants::{
-    BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, FLUSH_HISTORY, MAX_RECTS, ORIENTATION, POLL_INTERVAL,
-    RESET_HANGUP_TIMEOUT,
+    BITMAP_CHUNK, CMD_OVERHEAD_BYTES, DISPLAY, FLUSH_HISTORY, HELLO_ATTEMPTS, MAX_RECTS, ORIENTATION, POLL_INTERVAL,
+    RESET_HANGUP_TIMEOUT, STALL_LIMIT,
 };
 use crate::diff::{diff, drawable};
 use crate::fb::Framebuffer;
@@ -51,6 +52,10 @@ pub struct Stats {
     /// `lcdd-mcp` reads the status of an older daemon.
     #[serde(default)]
     pub resets: u64,
+    /// HELLOs that got no reply within 1 s at INIT; HELLO is sent up to `HELLO_ATTEMPTS`
+    /// times in all. Defaults to 0 when missing, like `resets`.
+    #[serde(default)]
+    pub hello_unanswered: u64,
     pub last_flush: FlushReport,
 }
 
@@ -65,6 +70,62 @@ pub enum Lifecycle {
     },
     /// The worker has finished; the port is closed.
     Stopped,
+}
+
+/// What the serial worker is doing; see `Shared::worker_status`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum Phase {
+    /// Opening the port, or waiting to retry while the device is absent.
+    #[default]
+    Connect,
+    /// Connected, waiting for work.
+    Idle,
+    /// Waiting for the reply to HELLO.
+    Hello,
+    /// Writing commands or pixel data.
+    Write,
+    /// Waiting until the driver has handed the data to the device (`tcdrain()`).
+    Drain,
+    /// Waiting for the device to leave USB after RESET.
+    Reset,
+    /// The worker has finished.
+    Stopped,
+}
+
+impl Phase {
+    const ALL: [Phase; 7] =
+        [Phase::Connect, Phase::Idle, Phase::Hello, Phase::Write, Phase::Drain, Phase::Reset, Phase::Stopped];
+
+    fn from_u8(v: u8) -> Phase {
+        Phase::ALL.get(usize::from(v)).copied().unwrap_or_default()
+    }
+
+    /// The name used in `GET /status`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Phase::Connect => "connect",
+            Phase::Idle => "idle",
+            Phase::Hello => "hello",
+            Phase::Write => "write",
+            Phase::Drain => "drain",
+            Phase::Reset => "reset",
+            Phase::Stopped => "stopped",
+        }
+    }
+}
+
+/// Progress of the serial worker (docs/DESIGN.md §4.8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerStatus {
+    pub phase: Phase,
+    /// Milliseconds since the worker last made progress. A connected, idle worker makes
+    /// progress at least once per second.
+    pub last_progress_ms: u64,
+    /// No progress for `STALL_LIMIT` (10 s): the worker is blocked, typically in a write to
+    /// a device that has stopped taking data. Only a re-enumeration of the device ends it.
+    pub stalled: bool,
 }
 
 /// State shared by the service layer and the serial worker, behind `Shared::lock`.
@@ -157,12 +218,26 @@ pub struct Shared {
     cv: Condvar,
     /// Finished flushes, for requests waiting for their change (async side).
     flushes: watch::Sender<FlushLog>,
+    /// Reference point of `progress_ms`.
+    epoch: Instant,
+    /// Milliseconds after `epoch` when the worker last made progress (`Shared::beat`).
+    /// Outside the lock, so that a worker blocked while holding it is still noticed.
+    progress_ms: AtomicU64,
+    /// `Phase` of the worker, as `u8`.
+    phase: AtomicU8,
 }
 
 impl Shared {
     /// Wraps the initial state.
     pub fn new(state: State) -> Shared {
-        Shared { state: Mutex::new(state), cv: Condvar::new(), flushes: watch::Sender::new(FlushLog::default()) }
+        Shared {
+            state: Mutex::new(state),
+            cv: Condvar::new(),
+            flushes: watch::Sender::new(FlushLog::default()),
+            epoch: Instant::now(),
+            progress_ms: AtomicU64::new(0),
+            phase: AtomicU8::new(Phase::Connect as u8),
+        }
     }
 
     /// Locks the state. A panic in another thread does not make the state unusable:
@@ -196,6 +271,24 @@ impl Shared {
             .wait_timeout_while(st, timeout, |st| st.lifecycle != Lifecycle::Stopped)
             .unwrap_or_else(PoisonError::into_inner);
         st.lifecycle == Lifecycle::Stopped
+    }
+
+    /// Progress of the serial worker. Reads no locked state.
+    pub fn worker_status(&self) -> WorkerStatus {
+        let phase = Phase::from_u8(self.phase.load(Ordering::Acquire));
+        let since = self.elapsed_ms().saturating_sub(self.progress_ms.load(Ordering::Acquire));
+        let stalled = phase != Phase::Stopped && Duration::from_millis(since) >= STALL_LIMIT;
+        WorkerStatus { phase, last_progress_ms: since, stalled }
+    }
+
+    /// Records progress of the worker, which is now in `phase`.
+    fn beat(&self, phase: Phase) {
+        self.phase.store(phase as u8, Ordering::Release);
+        self.progress_ms.store(self.elapsed_ms(), Ordering::Release);
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
     /// Publishes a flush that carried the generations `from + 1 ..= to`.
@@ -266,13 +359,16 @@ impl Worker {
                 .cv
                 .wait_timeout_while(st, POLL_INTERVAL, |st| st.lifecycle == Lifecycle::Running)
                 .unwrap_or_else(PoisonError::into_inner);
+            shared.beat(Phase::Connect);
             return true;
         }
 
         let mut st = shared.lock();
+        shared.beat(Phase::Idle);
         while !self.has_work(&st) {
             let (guard, timeout) = shared.cv.wait_timeout(st, POLL_INTERVAL).unwrap_or_else(PoisonError::into_inner);
             st = guard;
+            shared.beat(Phase::Idle);
             if timeout.timed_out() && !self.has_work(&st) {
                 drop(st);
                 if self.port.as_ref().is_some_and(Port::hung_up) {
@@ -341,12 +437,14 @@ impl Worker {
             && screen_off
             && self.applied_on != Some(false)
         {
+            self.shared.beat(Phase::Write);
             match port.write_all(&proto::screen_off()).and_then(|()| port.drain()) {
                 Ok(()) => eprintln!("lcdd: screen switched off"),
                 Err(e) => eprintln!("lcdd: {}: cannot switch the screen off: {e}", self.device.display()),
             }
         }
         self.port = None;
+        self.shared.beat(Phase::Stopped);
         let mut st = self.shared.lock();
         st.lifecycle = Lifecycle::Stopped;
         st.connected = false;
@@ -361,7 +459,11 @@ impl Worker {
     /// `RESET_HANGUP_TIMEOUT` is reopened all the same.
     fn reset_device(&mut self) {
         let port = self.port.as_mut().expect("connected");
-        if let Err(e) = port.write_all(&proto::reset()).and_then(|()| port.drain()) {
+        self.shared.beat(Phase::Write);
+        if let Err(e) = port.write_all(&proto::reset()).and_then(|()| {
+            self.shared.beat(Phase::Drain);
+            port.drain()
+        }) {
             self.disconnect(&format!("write failed: {e}"));
             return;
         }
@@ -371,6 +473,7 @@ impl Worker {
             && sent.elapsed() < RESET_HANGUP_TIMEOUT
             && self.shared.lock().lifecycle == Lifecycle::Running
         {
+            self.shared.beat(Phase::Reset);
             thread::sleep(RESET_POLL);
         }
         let reason = if port.hung_up() {
@@ -404,9 +507,11 @@ impl Worker {
     /// and sent right after SCREEN_ON.
     fn send(&mut self, want_on: bool, brightness: u8, pieces: &[(Rect, Vec<u16>)]) -> io::Result<(u64, usize)> {
         let port = self.port.as_mut().expect("connected");
+        let shared = &self.shared;
         let mut commands = 0;
         let mut bytes = 0;
 
+        shared.beat(Phase::Write);
         if !want_on && self.applied_on != Some(false) {
             port.write_all(&proto::screen_off())?;
             self.applied_on = Some(false);
@@ -426,8 +531,10 @@ impl Worker {
             commands += 1;
             bytes += HEADER_LEN + payload.len();
         }
+        shared.beat(Phase::Drain);
         port.drain()?;
 
+        shared.beat(Phase::Write);
         if want_on && self.applied_on != Some(true) {
             port.write_all(&proto::screen_on())?;
             self.applied_on = Some(true);
@@ -441,12 +548,14 @@ impl Worker {
             commands += 1;
             bytes += HEADER_LEN;
         }
+        shared.beat(Phase::Drain);
         port.drain()?;
         Ok((commands, bytes))
     }
 
     /// Opens the port and runs INIT. Returns false if either fails; the caller retries.
     fn connect(&mut self) -> bool {
+        self.shared.beat(Phase::Connect);
         let mut port = match Port::open(&self.device) {
             Ok(p) => p,
             Err(e) => {
@@ -460,15 +569,32 @@ impl Worker {
         };
         self.last_open_error = None;
 
-        let sub_revision = match init(&mut port) {
-            Ok(s) => s,
+        let hello = match init(&mut port, &self.shared) {
+            Ok(h) => h,
             Err(e) => {
                 eprintln!("lcdd: {}: initialization failed: {e}", self.device.display());
                 return false;
             }
         };
-        if sub_revision.is_none() {
-            eprintln!("lcdd: warning: unexpected HELLO reply, assuming a 320x480 rev. A display");
+        let sub_revision = proto::sub_revision(&hello.reply);
+        if hello.reply.is_empty() {
+            eprintln!(
+                "lcdd: {}: warning: no reply to HELLO after {HELLO_ATTEMPTS} attempts, assuming a 320x480 rev. A display",
+                self.device.display()
+            );
+        } else if sub_revision.is_none() {
+            eprintln!(
+                "lcdd: {}: warning: unexpected HELLO reply ({} B: {}), assuming a 320x480 rev. A display",
+                self.device.display(),
+                hello.reply.len(),
+                hex(&hello.reply)
+            );
+        } else if hello.unanswered > 0 {
+            eprintln!(
+                "lcdd: {}: HELLO answered at attempt {} of {HELLO_ATTEMPTS}",
+                self.device.display(),
+                hello.unanswered + 1
+            );
         }
 
         self.port = Some(port);
@@ -483,6 +609,7 @@ impl Worker {
         st.connected = true;
         st.sub_revision = sub_revision;
         st.stats.connects += 1;
+        st.stats.hello_unanswered += u64::from(hello.unanswered);
         drop(st);
         eprintln!("lcdd: connected to {} ({})", self.device.display(), sub_revision.unwrap_or("unknown"));
         true
@@ -499,20 +626,47 @@ impl Worker {
     }
 }
 
+/// What the device answered to HELLO at INIT.
+struct Hello {
+    /// The reply, empty if no attempt got one.
+    reply: Vec<u8>,
+    /// Attempts that got no reply within the read timeout.
+    unanswered: u32,
+}
+
 /// HELLO, mirror normal, orientation, screen off (hides the white power-up screen).
 /// SCREEN_OFF comes last, so that only bitmaps follow it while the screen stays off.
-fn init(port: &mut Port) -> io::Result<Option<&'static str>> {
-    port.write_all(&proto::hello())?;
+/// HELLO is sent up to `HELLO_ATTEMPTS` times while it gets no reply at all; any reply
+/// ends the attempts.
+fn init(port: &mut Port, shared: &Shared) -> io::Result<Hello> {
     let mut reply = [0u8; HEADER_LEN];
-    let n = port.read_timeout(&mut reply)?;
+    let mut n = 0;
+    let mut unanswered = 0;
+    while unanswered < HELLO_ATTEMPTS {
+        shared.beat(Phase::Write);
+        port.write_all(&proto::hello())?;
+        shared.beat(Phase::Hello);
+        n = port.read_timeout(&mut reply)?;
+        if n > 0 {
+            break;
+        }
+        unanswered += 1;
+    }
+    // also a late reply to an earlier attempt
     port.flush_input()?;
-    let sub_revision = proto::sub_revision(&reply[..n]);
 
+    shared.beat(Phase::Write);
     port.write_all(&proto::set_mirror_normal())?;
     port.write_all(&proto::set_orientation(ORIENTATION))?;
     port.write_all(&proto::screen_off())?;
+    shared.beat(Phase::Drain);
     port.drain()?;
-    Ok(sub_revision)
+    Ok(Hello { reply: reply[..n].to_vec(), unanswered })
+}
+
+/// Bytes as space-separated hex pairs, e.g. `01 01 01`.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
 }
 
 /// Rounds a duration to the nearest whole millisecond.
@@ -564,6 +718,37 @@ mod tests {
         // evicted: the oldest remembered flush is reported
         assert_eq!(log.report_for(1).rects, 11);
         assert_eq!(log.report_for(FLUSH_HISTORY as u64 + 10).rects, FLUSH_HISTORY + 10);
+    }
+
+    #[test]
+    fn hex_pairs() {
+        assert_eq!(hex(&[]), "");
+        assert_eq!(hex(&[0x01, 0xab, 0x00]), "01 ab 00");
+    }
+
+    #[test]
+    fn phase_round_trip_and_names() {
+        for p in Phase::ALL {
+            assert_eq!(Phase::from_u8(p as u8), p);
+            assert_eq!(serde_json::to_value(p).unwrap(), p.as_str());
+        }
+    }
+
+    #[test]
+    fn worker_status_reports_a_stall() {
+        let mut shared = Shared::new(State::new(Framebuffer::new(DISPLAY.0, DISPLAY.1, 0), Power::On, 50));
+        // pretend the daemon started 2 * STALL_LIMIT ago
+        shared.epoch = Instant::now().checked_sub(STALL_LIMIT * 2).expect("uptime");
+        shared.beat(Phase::Drain);
+        let ws = shared.worker_status();
+        assert_eq!(ws.phase, Phase::Drain);
+        assert!(!ws.stalled && ws.last_progress_ms < 1000, "{ws:?}");
+        // last progress at the start, 2 * STALL_LIMIT ago
+        shared.progress_ms.store(0, Ordering::Release);
+        let ws = shared.worker_status();
+        assert!(ws.stalled && ws.last_progress_ms >= 2 * STALL_LIMIT.as_millis() as u64, "{ws:?}");
+        shared.phase.store(Phase::Stopped as u8, Ordering::Release);
+        assert!(!shared.worker_status().stalled, "a stopped worker never stalls");
     }
 
     #[test]

@@ -62,6 +62,21 @@ pub const RESET_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 /// before it closes the port. The Python implementation waits 5 s before reopening.
 pub const RESET_HANGUP_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How often INIT sends HELLO when it gets no reply within the read timeout (1 s). The
+/// module was seen to leave a single HELLO unanswered and to answer the next one
+/// (docs/DESIGN.md §10.8); only an empty reply is retried.
+pub const HELLO_ATTEMPTS: u32 = 3;
+
+/// The serial worker counts as stalled after this long without progress
+/// (docs/DESIGN.md §4.8). Its longest regular steps are the wait for the hang-up after
+/// RESET (`RESET_HANGUP_TIMEOUT`, with progress every 20 ms), a full frame (~1.25 s) and
+/// the HELLO reply (1 s per read, with progress at every attempt).
+pub const STALL_LIMIT: Duration = Duration::from_secs(10);
+
+/// How often the health monitor checks the serial worker and reports to systemd; shorter
+/// when a quarter of the watchdog interval is shorter.
+pub const MONITOR_TICK: Duration = Duration::from_secs(1);
+
 /// How long the daemon waits for the serial worker when it stops: a flush in progress
 /// (at most a full frame, ~1.25 s) is completed, then SCREEN_OFF is sent.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(3);

@@ -9,7 +9,8 @@ commands. The test compares that framebuffer with GET /framebuffer, checks comma
 order (screen off/on around drawing), the HTTP error codes, the HTTP connection limits
 (keep-alive, timeouts, body and header sizes, connection count), the MCP bridge lcdd-mcp
 (expected next to lcdd), reconnect after a simulated unplug, POST /reset with a
-simulated re-enumeration and what the daemon sends when it stops (--on-exit).
+simulated re-enumeration, what the daemon sends when it stops (--on-exit) and the
+systemd notifications, including the watchdog keep-alive while the display stops reading.
 
 usage: uv run tests/e2e.py target/release/lcdd
 """
@@ -91,6 +92,12 @@ class FakeDisplay:
         self.master = None
         # RESET: leave and re-enter "USB" (new pty, white screen); False: ignore RESET
         self.reenumerate = True
+        # True: read nothing, like firmware that has stopped taking data; writes of the
+        # daemon block once the pty buffer is full
+        self.frozen = False
+        # HELLOs to leave unanswered, and the answer to the others
+        self.hello_misses = 0
+        self.hello_reply = b"\x01" * 6
         self.plug()
 
     def plug(self):
@@ -116,6 +123,9 @@ class FakeDisplay:
     def run(self, master):
         buf = bytearray()
         while self.master == master:
+            if self.frozen:
+                time.sleep(0.02)
+                continue
             if not select.select([master], [], [], 0.05)[0]:
                 continue
             try:
@@ -133,7 +143,10 @@ class FakeDisplay:
         while len(buf) >= 6:
             head = bytes(buf[:6])
             if head == b"\x45" * 6:
-                os.write(master, b"\x01" * 6)
+                if self.hello_misses:
+                    self.hello_misses -= 1
+                else:
+                    os.write(master, self.hello_reply)
                 self.event("HELLO")
                 del buf[:6]
                 continue
@@ -357,7 +370,9 @@ def main():
         stop_during_flush_test(binary, os.path.join(tmp, "lcd4"))
         stop_keep_test(binary, os.path.join(tmp, "lcd5"))
         stop_disconnected_test(binary, os.path.join(tmp, "lcd6"))
-        cli_test(binary)
+        watchdog_test(binary, os.path.join(tmp, "lcd7"), os.path.join(tmp, "notify"), os.path.join(tmp, "stalled"))
+        hello_test(binary, os.path.join(tmp, "lcd8"))
+        cli_test(binary, tmp)
     print(f"{check.failed} failure(s)")
     return 1 if check.failed else 0
 
@@ -427,10 +442,165 @@ def mcp_tests(fake, mcp_binary):
         check("mcp stdio: logs only on stderr", "forwarding" in err, err)
 
 
-def cli_test(binary):
+def cli_test(binary, tmp):
     """Options that do not exist end the program with exit code 2."""
     r = subprocess.run([binary, "--max-body", "4096", "/dev/null"], capture_output=True, text=True, timeout=5)
     check("cli: unknown option -> exit code 2", r.returncode == 2 and "unknown option" in r.stderr, r.stderr)
+    # systemd would wait for READY=1 in vain: an unusable NOTIFY_SOCKET is an error
+    r = subprocess.run([binary, "--listen", f"127.0.0.1:{PORT}", "/nonexistent/lcdd-test"], capture_output=True,
+                       text=True, timeout=5, env=dict(os.environ, NOTIFY_SOCKET="vsock:2:1"))
+    check("cli: unusable NOTIFY_SOCKET -> exit code 1", r.returncode == 1 and "NOTIFY_SOCKET" in r.stderr, r.stderr)
+    # usb-reset needs a real USB device; anything else is refused before sysfs is written
+    r = subprocess.run([binary, "usb-reset", "/dev/null"], capture_output=True, text=True, timeout=5)
+    check("cli: usb-reset of a non-USB device -> exit code 1", r.returncode == 1
+          and "usb-reset: /dev/null:" in r.stderr and "not a USB serial device" in r.stderr, r.stderr)
+    r = subprocess.run([binary, "usb-reset", "/nonexistent/lcdd-test"], capture_output=True, text=True, timeout=5)
+    check("cli: usb-reset of a missing device -> exit code 1", r.returncode == 1, r.stderr)
+    r = subprocess.run([binary, "usb-reset", "--method", "power", "/dev/null"], capture_output=True, text=True,
+                       timeout=5)
+    check("cli: usb-reset --method power -> exit code 2", r.returncode == 2 and "--method" in r.stderr, r.stderr)
+    # usb-reset --stall-file: no file, nothing to do; a file is removed before the reset
+    stall = os.path.join(tmp, "cli-stalled")
+    r = subprocess.run([binary, "usb-reset", "--stall-file", stall], capture_output=True, text=True, timeout=5)
+    check("cli: usb-reset without a stall file -> exit code 0", r.returncode == 0
+          and "nothing to do" in r.stderr, r.stderr)
+    with open(stall, "w") as f:
+        f.write("/dev/null\n")
+    r = subprocess.run([binary, "usb-reset", "--stall-file", stall], capture_output=True, text=True, timeout=5)
+    check("cli: usb-reset of the device in a stall file: file removed, non-USB refused", r.returncode == 1
+          and not os.path.exists(stall) and "not a USB serial device" in r.stderr, r.stderr)
+    with open(stall, "w") as f:
+        f.write("dev/null\n")
+    r = subprocess.run([binary, "usb-reset", "--stall-file", stall], capture_output=True, text=True, timeout=5)
+    check("cli: usb-reset of an invalid stall file -> exit code 1, removed", r.returncode == 1
+          and not os.path.exists(stall) and "invalid stall file" in r.stderr, r.stderr)
+    r = subprocess.run([binary, "usb-reset", "--stall-file", stall, "/dev/null"], capture_output=True, text=True,
+                       timeout=5)
+    check("cli: usb-reset with a device and --stall-file -> exit code 2", r.returncode == 2, r.stderr)
+    r = subprocess.run([binary, "--stall-file", "/nonexistent/lcdd/stalled", "/dev/null"], capture_output=True,
+                       text=True, timeout=5)
+    check("cli: --stall-file in a missing directory -> exit code 1", r.returncode == 1
+          and "does not exist" in r.stderr, r.stderr)
+
+
+class NotifyListener:
+    """The service manager's side of sd_notify: a datagram socket that records messages."""
+
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.bind(path)
+        self.sock.settimeout(0.1)
+        self.messages = []
+        self.lock = threading.Lock()
+        self.running = True
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        while self.running:
+            try:
+                data = self.sock.recv(4096)
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            with self.lock:
+                self.messages.append((time.monotonic(), data.decode()))
+
+    def close(self):
+        self.running = False
+        self.thread.join(timeout=2)
+        self.sock.close()
+
+    def since(self, t0, prefix=""):
+        with self.lock:
+            return [(t, m) for t, m in self.messages if t >= t0 and m.startswith(prefix)]
+
+    def last_status(self):
+        with self.lock:
+            st = [m for _, m in self.messages if m.startswith("STATUS=")]
+        return st[-1] if st else None
+
+
+def watchdog_test(binary, link, notify_path, stall_path):
+    """Type=notify: READY=1, STATUS=, WATCHDOG=1 while the worker makes progress; a display
+    that stops reading stalls the worker, which stops the keep-alives until it resumes. The
+    stall file exists while the worker is stalled."""
+    fake = FakeDisplay(link)
+    listener = NotifyListener(notify_path)
+    log = []
+    env = dict(os.environ, NOTIFY_SOCKET=notify_path, WATCHDOG_USEC="2000000")
+    env.pop("WATCHDOG_PID", None)
+    # left from an earlier run: the daemon removes it at start
+    with open(stall_path, "w") as f:
+        f.write("stale\n")
+    with contextlib.closing(listener), subprocess.Popen(
+        [binary, "--listen", f"127.0.0.1:{PORT}", "--initial-power", "on", "--stall-file", stall_path, link],
+        stderr=subprocess.PIPE, text=True, env=env,
+    ) as proc:
+        threading.Thread(target=lambda: log.extend(proc.stderr), daemon=True).start()
+        try:
+            wait_until(connected, "daemon connected")
+            wait_until(lambda: "ON" in fake.events, "screen on")
+            check("notify: READY=1", listener.since(0, "READY=1") != [], listener.messages[:3])
+            wait_until(lambda: listener.last_status() == "STATUS=connected (USBMONITOR_3_5)", "STATUS connected")
+            t0 = time.monotonic()
+            time.sleep(2)
+            pings = [t for t, _ in listener.since(t0, "WATCHDOG=1")]
+            gaps = [b - a for a, b in zip([t0, *pings], pings)]
+            check("notify: WATCHDOG=1 at least four times per interval", len(pings) >= 3 and max(gaps) < 1,
+                  (len(pings), [round(g, 2) for g in gaps]))
+            st = request("GET", "/status")[1]
+            check("status: worker idle, not stalled", st["worker"]["phase"] == "idle"
+                  and not st["worker"]["stalled"] and st["worker"]["last_progress_ms"] < 1500, st["worker"])
+            check("stall file: stale file removed at start", not os.path.exists(stall_path))
+
+            # the display stops reading: a full frame fills the pty buffer and write() blocks
+            fake.frozen = True
+            fake.take_events()
+            s, _ = request("POST", "/refresh?wait=0")
+            t_freeze = time.monotonic()
+            wait_until(lambda: request("GET", "/status")[1]["worker"]["stalled"], "stall reported", timeout=15)
+            took = time.monotonic() - t_freeze
+            st = request("GET", "/status")[1]
+            check("stall: reported after about 10 s, status still answers", s == 202 and 9.5 <= took < 13
+                  and st["connected"] and st["worker"]["phase"] in ("write", "drain"), (s, round(took, 1), st))
+            t1 = time.monotonic()
+            time.sleep(2)
+            check("stall: no WATCHDOG=1 while stalled", listener.since(t1, "WATCHDOG=1") == [],
+                  len(listener.since(t1, "WATCHDOG=1")))
+            check("stall: STATUS names the stall", (listener.last_status() or "").startswith(
+                "STATUS=serial worker stalled in phase "), listener.last_status())
+            check("stall: logged once", "".join(log).count("serial worker stalled") == 1, "".join(log)[-400:])
+            wait_until(lambda: os.path.exists(stall_path), "stall file created", timeout=2)
+            with open(stall_path, "rb") as f:
+                content = f.read()
+            check("stall file: holds the absolute device path", content == os.path.abspath(link).encode() + b"\n",
+                  content)
+            check("stall file: no temporary file left", os.listdir(os.path.dirname(stall_path)).count(
+                os.path.basename(stall_path) + ".tmp") == 0)
+
+            # the display reads again: the frame completes, the keep-alives resume
+            fake.frozen = False
+            wait_until(lambda: not request("GET", "/status")[1]["worker"]["stalled"], "stall ended")
+            t2 = time.monotonic()
+            wait_until(lambda: listener.since(t2, "WATCHDOG=1"), "keep-alive resumed", timeout=3)
+            check("stall ended: keep-alive, STATUS and log", listener.last_status()
+                  == "STATUS=connected (USBMONITOR_3_5)" and "serial worker resumed" in "".join(log),
+                  (listener.last_status(), "".join(log)[-200:]))
+            check("stall ended: the full frame arrived", ("BITMAP", 0, 0, 320, 480) in fake.take_events())
+            wait_until(lambda: not os.path.exists(stall_path), "stall file removed", timeout=2)
+
+            t3 = time.monotonic()
+            proc.send_signal(signal.SIGTERM)
+            code = proc.wait(timeout=5)
+            time.sleep(0.2)
+            check("notify: STOPPING=1, exit code 0", code == 0 and listener.since(t3, "STOPPING=1") != [], code)
+        finally:
+            fake.frozen = False
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
 
 
 def splash_test(binary, link):
@@ -467,6 +637,51 @@ def stop_test(fake, proc, log):
     time.sleep(0.1)
     text = "".join(log)
     check("stop: logged", "SIGTERM received; stopping" in text and "screen switched off" in text, text[-300:])
+
+
+def hello_test(binary, link):
+    """INIT sends HELLO again while it gets no reply, at most three times; any reply ends it."""
+    fake = FakeDisplay(link)
+    fake.hello_misses = 1
+    log = []
+    with subprocess.Popen([binary, "--listen", f"127.0.0.1:{PORT}", "--initial-power", "on", link],
+                          stderr=subprocess.PIPE, text=True) as proc:
+        threading.Thread(target=lambda: log.extend(proc.stderr), daemon=True).start()
+        try:
+            def reconnect(misses, reply=b"\x01" * 6):
+                fake.unplug()
+                wait_until(lambda: not request("GET", "/status")[1]["connected"], "disconnect detected")
+                fake.hello_misses, fake.hello_reply = misses, reply
+                fake.plug()
+                wait_until(connected, "reconnect")
+                wait_until(lambda: "ON" in fake.events, "screen on")
+                return fake.take_events(), request("GET", "/status")[1]
+
+            # one HELLO left unanswered, as seen on the module
+            wait_until(connected, "daemon connected")
+            wait_until(lambda: "ON" in fake.events, "screen on")
+            ev = fake.take_events()
+            st = request("GET", "/status")[1]
+            check("hello: answered at the second attempt", ev[:5] == ["HELLO", *INIT]
+                  and st["sub_revision"] == "USBMONITOR_3_5" and st["stats"]["hello_unanswered"] == 1, (ev[:5], st))
+            check("hello: second attempt logged", "HELLO answered at attempt 2 of 3" in "".join(log), "".join(log))
+
+            # no reply at all: three attempts, then INIT goes on
+            ev, st = reconnect(3)
+            check("hello: three attempts without a reply, then INIT", ev[:6] == ["HELLO", "HELLO", *INIT]
+                  and st["sub_revision"] is None and st["stats"]["hello_unanswered"] == 4, (ev[:6], st))
+            check("hello: missing reply logged", "no reply to HELLO after 3 attempts" in "".join(log), "".join(log))
+
+            # an unexpected reply is not retried and is logged in hex
+            ev, st = reconnect(0, b"\x02\x03")
+            check("hello: unexpected reply, one attempt", ev[:4] == INIT and st["sub_revision"] is None
+                  and st["stats"]["hello_unanswered"] == 4, (ev[:4], st))
+            check("hello: unexpected reply logged in hex", "unexpected HELLO reply (2 B: 02 03)" in "".join(log),
+                  "".join(log))
+            check("hello: no unknown commands", not fake.errors, fake.errors)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
 
 
 def daemon_on(binary, link, *extra):

@@ -58,6 +58,16 @@
   <path class="ln dash" d="M590,140 L590,258"/>
   <path class="ln dash" d="M640,232 L640,258"/>
 
+  <rect class="box" x="740" y="120" width="200" height="140" rx="6"/>
+  <text x="840" y="142" text-anchor="middle" class="t">health monitor</text>
+  <text x="752" y="162" class="s">HTTP runtime task, every 1 s</text>
+  <text x="752" y="180" class="s">reads phase + last progress</text>
+  <text x="752" y="198" class="s">(atomics, outside the lock)</text>
+  <text x="752" y="216" class="s">10 s without progress: stalled</text>
+  <text x="752" y="234" class="s">→ STATUS=, no WATCHDOG=1</text>
+  <text x="752" y="252" class="s">→ stall file (--stall-file)</text>
+  <path class="ln dash" d="M690,280 L715,280 L715,240 L738,240"/>
+
   <rect class="hot" x="740" y="300" width="200" height="100" rx="6"/>
   <text x="840" y="322" text-anchor="middle" class="t">panel FB</text>
   <text x="752" y="342" class="s">[u16; 320×480] + valid flag</text>

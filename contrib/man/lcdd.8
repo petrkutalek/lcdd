@@ -9,7 +9,19 @@ lcdd \- HTTP daemon for 3.5\(dq USB LCD modules (UsbMonitor rev.\& A)
 .OP \-\-background RRGGBB
 .OP \-\-initial\-power mode
 .OP \-\-on\-exit mode
+.OP \-\-stall\-file path
 .I device
+.YS
+.SY lcdd
+.B usb\-reset
+.OP \-\-method port|authorized
+.I device
+.YS
+.SY lcdd
+.B usb\-reset
+.OP \-\-method port|authorized
+.B \-\-stall\-file
+.I path
 .YS
 .SY lcdd
 .B bench
@@ -44,11 +56,28 @@ accepting drawing requests and tries to open
 again; after a reconnect it redraws the whole display.
 .PP
 All configuration comes from the command line.
-The daemon reads no configuration file and no environment variables.
+The daemon reads no configuration file; the only environment variables it reads
+are those of the systemd service manager (see
+.BR ENVIRONMENT ).
 At runtime it opens only
-.I device
-and the listening socket.
+.IR device ,
+the listening socket, under systemd the notification socket and, with
+.BR \-\-stall\-file ,
+the stall file.
 Log messages go to standard error.
+.PP
+The daemon notices when the serial device stops taking data while it stays
+connected: after 10 s without progress it logs
+.BR "serial worker stalled" ,
+reports
+.B \(dqstalled\(dq: true
+in
+.B GET /status
+and stops the watchdog keep-alives to systemd.
+A re-plug of the display or
+.B lcdd usb\-reset
+ends this state (see
+.BR SUBCOMMANDS ).
 .PP
 The separate program
 .BR lcdd\-mcp (1)
@@ -141,6 +170,24 @@ A display that stays powered while the computer is off (USB standby power)
 stays dark with
 .BR off .
 .TP
+.BI \-\-stall\-file " path"
+Create the file
+.I path
+when the serial worker has made no progress for 10 s, and remove it when the
+worker makes progress again.
+A stall file left from an earlier run is removed at start, and the file is
+removed when the daemon stops.
+The file holds the absolute path of
+.I device
+and a newline, and appears by a rename.
+Its directory must exist.
+.B lcdd usb\-reset \-\-stall\-file
+reads it; the unit
+.I lcdd\-recover.path
+watches it (see
+.BR FILES ).
+Default: no stall file.
+.TP
 .BR \-h ", " \-\-help
 Print a usage summary and exit.
 .TP
@@ -149,6 +196,43 @@ Print the version and exit.
 .PP
 Every option may be given at most once.
 .SH SUBCOMMANDS
+.TP
+.B usb\-reset
+Re-enumerates the USB device of the display
+.I device
+through sysfs, for a display whose firmware has stopped taking data while it
+stays on USB.
+It needs root, refuses any device but 1a86:5722 and waits up to 15 s for
+.I device
+to appear again.
+A running daemon notices the hang-up and reconnects by itself.
+Whether this revives a display in that state, without a re-plug, is not
+known yet.
+.RS
+.TP
+.B \-\-method port
+Disables the USB port of the device and its USB 3 peer for 2 s, then enables
+them (the default).
+The device disconnects and enumerates again.
+The power of the port is cut only on hubs that switch it.
+.TP
+.B \-\-method authorized
+Sets the device's
+.B authorized
+attribute to 0 for 2 s, then to 1: the device is deconfigured and configured
+again, without a reset of the port.
+.TP
+.BI \-\-stall\-file " path"
+Takes
+.I device
+from the daemon's stall file
+.I path
+and removes the file, before the re-enumeration.
+Without the file there is nothing to do and the exit status is 0: the stall
+has ended.
+A file that does not hold one absolute path is removed and is an error.
+.RE
+.PP
 The hardware tools are available only in builds with the cargo feature
 .BR hw\-tests .
 In other builds they exit with status 2.
@@ -216,15 +300,20 @@ in the source distribution.
 .B \-\-help
 or
 .BR \-\-version ,
-a hardware tool finished, or the daemon stopped on
+a hardware tool or
+.B usb\-reset
+finished, or the daemon stopped on
 .B SIGTERM
 or
 .BR SIGINT .
 .TP
 .B 1
-Runtime error, for example the listen address cannot be bound or a hardware
+Runtime error, for example the listen address cannot be bound, a hardware
 tool cannot open
-.IR device .
+.IR device ,
+or
+.B usb\-reset
+lacks the permission or the device does not appear again.
 A missing or unplugged
 .I device
 is not an error for the daemon: it retries.
@@ -236,6 +325,31 @@ or
 .B probe
 in a build without the feature
 .BR hw\-tests .
+.SH ENVIRONMENT
+.TP
+.B NOTIFY_SOCKET
+Set by systemd for
+.BR Type=notify .
+The daemon sends
+.B READY=1
+once it listens,
+.B STATUS=
+with the device state, and
+.B STOPPING=1
+when it stops
+.RB ( sd_notify (3)).
+A path or an abstract name
+.RB ( @ name)
+is supported; any other value, or a socket the sandbox does not allow
+.RB ( AF_UNIX ),
+ends the daemon with exit status 1.
+.TP
+.BR WATCHDOG_USEC ", " WATCHDOG_PID
+Set by systemd for
+.BR WatchdogSec= .
+While the serial worker makes progress, the daemon sends
+.B WATCHDOG=1
+at least four times per interval.
 .SH SECURITY
 The HTTP API has no authentication and no TLS.
 Any client that can reach the listen address can draw on the display, switch it
@@ -252,6 +366,17 @@ systemd unit, installed from
 of the source distribution.
 The service is started when the display device appears and runs in a sandbox
 under a dynamic user.
+.TP
+.I /run/lcdd/stalled
+The stall file of the unit
+.RB ( \-\-stall\-file ).
+.TP
+.IR /etc/systemd/system/lcdd\-recover.path ", " /etc/systemd/system/lcdd\-recover.service
+Automatic recovery, from
+.IR contrib/ :
+when the stall file appears, the path unit starts the service, which runs
+.B lcdd usb\-reset \-\-stall\-file /run/lcdd/stalled
+as root, at most 3 times in 30 min.
 .SH EXAMPLES
 Start the daemon on the default address; the screen stays off until the first drawing request:
 .PP
@@ -279,8 +404,17 @@ curl \-H \(aqContent\-Type: application/json\(aq \-d \(aq{"level": 30}\(aq \e
 curl \-s http://127.0.0.1:8523/framebuffer \-o screen.png
 .EE
 .RE
+.PP
+Re-enumerate a display that has stopped taking data:
+.PP
+.RS
+.EX
+sudo lcdd usb\-reset /dev/serial/by\-path/pci\-0000:00:14.0\-usb\-0:4:1.0
+.EE
+.RE
 .SH SEE ALSO
 .BR lcdd\-mcp (1),
 .BR systemd.exec (5),
+.BR systemd.path (5),
 .BR tty (4),
 .BR udev (7)

@@ -1,0 +1,46 @@
+[Unit]
+Description=Recovery of a stalled lcdd display: re-enumerate its USB device
+Documentation=man:lcdd(8)
+# Started by lcdd-recover.path. lcdd usb-reset reads the device path from the stall file
+# and removes the file, so a display that stays stalled is not reset again at once: the
+# next attempt follows the next stall, e.g. after the watchdog has restarted the daemon.
+# At most 3 attempts in 30 min; after that lcdd-recover.path fails and stops watching
+# until: systemctl reset-failed lcdd-recover.service lcdd-recover.path
+#        systemctl start lcdd-recover.path
+StartLimitIntervalSec=30min
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lcdd usb-reset --stall-file /run/lcdd/stalled
+# 2 s off and at most 15 s until the device is back
+TimeoutStartSec=1min
+
+# Runs as root: the sysfs attributes (authorized, the port's disable) belong to root.
+# CAP_DAC_OVERRIDE reads and removes the stall file, which belongs to the daemon's
+# dynamic user. ProtectKernelTunables= and PrivateDevices= must stay off: the first makes
+# /sys read-only, the second hides /dev/serial/.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/run/lcdd
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=none
+DevicePolicy=closed
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

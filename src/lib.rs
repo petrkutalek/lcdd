@@ -9,12 +9,18 @@ pub mod constants;
 pub mod diff;
 pub mod fb;
 pub mod http;
+pub mod notify;
 #[cfg(feature = "hw-tests")]
 pub mod probe;
 pub mod proto;
 pub mod serial;
 pub mod service;
 pub mod signal;
+pub mod stallfile;
+#[cfg(test)]
+mod testutil;
+pub mod usbreset;
+pub mod watchdog;
 pub mod worker;
 
 /// Version for `--version`: the crate version and the short git commit hash of the build,
