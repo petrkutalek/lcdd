@@ -52,8 +52,8 @@ pub struct Stats {
     /// `lcdd-mcp` reads the status of an older daemon.
     #[serde(default)]
     pub resets: u64,
-    /// HELLOs that got no reply within 1 s at INIT (each is sent again, up to
-    /// `HELLO_ATTEMPTS` times). Defaults to 0 when missing, like `resets`.
+    /// HELLOs that got no reply within 1 s at INIT; HELLO is sent up to `HELLO_ATTEMPTS`
+    /// times in all. Defaults to 0 when missing, like `resets`.
     #[serde(default)]
     pub hello_unanswered: u64,
     pub last_flush: FlushReport,
@@ -288,8 +288,7 @@ impl Shared {
     }
 
     fn elapsed_ms(&self) -> u64 {
-        // u128 -> u64: the daemon does not run for 584 million years
-        self.epoch.elapsed().as_millis() as u64
+        u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
     /// Publishes a flush that carried the generations `from + 1 ..= to`.

@@ -163,7 +163,7 @@ fn tool_definitions() -> Value {
             "title": "Display status",
             "description": "Display state: connected, power (on / off / off-until-image), brightness, size, \
                             orientation, transfer statistics, and whether the daemon's serial worker is \
-                            stalled because the display stopped taking data (only a re-plug helps).",
+                            stalled because the display stopped taking data (a re-plug or `lcdd usb-reset` ends it).",
             "inputSchema": object_schema(json!({}), &[]),
             "annotations": read_only,
         },

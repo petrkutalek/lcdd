@@ -99,7 +99,7 @@ fn abstract_address(_name: &[u8]) -> io::Result<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use crate::testutil::TempDir;
 
     #[test]
     fn watchdog_interval_from_environment_values() {
@@ -135,18 +135,14 @@ mod tests {
 
     #[test]
     fn sends_to_a_path() {
-        let dir = env::temp_dir().join(format!("lcdd-notify-test-{}", process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("notify");
-        let _ = fs::remove_file(&path);
+        let dir = TempDir::new();
+        let path = dir.path().join("notify");
         let server = UnixDatagram::bind(&path).unwrap();
         let n = Notifier { socket: UnixDatagram::unbound().unwrap(), addr: address(path.as_os_str()).unwrap() };
         n.send(READY).unwrap();
         n.send("STATUS=connected").unwrap();
         assert_eq!(receive(&server), "READY=1");
         assert_eq!(receive(&server), "STATUS=connected");
-        drop(server);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(target_os = "linux")]
