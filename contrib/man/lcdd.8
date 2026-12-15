@@ -74,7 +74,10 @@ reports
 in
 .B GET /status
 and stops the watchdog keep-alives to systemd.
-Only a re-plug of the display ends this state.
+A re-plug of the display or
+.B lcdd usb\-reset
+ends this state (see
+.BR SUBCOMMANDS ).
 .PP
 The separate program
 .BR lcdd\-mcp (1)
