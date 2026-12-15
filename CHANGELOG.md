@@ -2,6 +2,14 @@
 
 The project uses [semantic versioning](https://semver.org/). The public interface is the HTTP API ([docs/API.md](docs/API.md)), the command line of `lcdd` and `lcdd-mcp`, and the MCP tools.
 
+## Unreleased
+
+- The daemon notices when the display stops taking data while it stays on USB. Seen once after 13.5 h of operation (DESIGN §10.8, QUIRKS item 9): the firmware no longer took data and did not answer HELLO, so the serial worker blocked in `write()`/`tcdrain()` without a timeout. The daemon kept answering, `GET /status` showed `connected: true`, every `wait=1` request got `503`, a restart blocked again, and only a re-plug helped. The worker now records its progress; after 10 s without progress the daemon logs `serial worker stalled: no progress for N s in phase P` (and `serial worker resumed` when it ends). Recovery still needs a re-plug.
+- `GET /status` has a new object `worker` with `phase` (`connect`, `idle`, `hello`, `write`, `drain`, `reset`, `stopped`), `last_progress_ms` and `stalled` (API §3.1). `lcdd-mcp` accepts the status of an older daemon without it.
+- systemd notifications without libsystemd (std only, no unsafe code): with `$NOTIFY_SOCKET` the daemon sends `READY=1` once it listens, `STATUS=` with the device state (`connected (USBMONITOR_3_5)`, `waiting for the device`, `serial worker stalled in phase P: …`) and `STOPPING=1`; with `$WATCHDOG_USEC` it sends `WATCHDOG=1` at least four times per interval while the worker is not stalled. A `$NOTIFY_SOCKET` that cannot be used ends the daemon with exit status 1. Without these variables nothing changes.
+- `contrib/lcdd.service`: `Type=notify` (was `Type=exec`), `WatchdogSec=20s` (systemd restarts the daemon at the latest 30 s after a stall began), and `AF_UNIX` in `RestrictAddressFamilies=` for the notifications. A unit copied from an earlier release keeps working with `Type=exec`; with `Type=notify` it needs `AF_UNIX`.
+- The end-to-end test receives the notifications on a datagram socket and checks the stall with a simulated display that stops reading. DESIGN §4.8 and §10.8, QUIRKS item 9, HW-TESTING §8.17, the README (systemd), the man page (`ENVIRONMENT`), API §3.1 and `docs/openapi.yaml` describe it.
+
 ## 2.3.0 – 2026-12-08
 
 - Bitmaps whose payload ends in a short USB packet of 6, 12 or 16 bytes are drawn completely: the device leaves such a packet out, so a rectangle of 3, 6 or 8 pixels (whatever its shape) was not drawn at all and one of, e.g., 35 or 8×161 pixels lacked its last pixels, while the daemon recorded them as drawn; one-pixel steps of a progress bar and remnants of erased text stayed on the panel until their area changed again. The daemon now enlarges such a rectangle by up to two columns or rows (the extra pixels are sent with their desired values). Measured on hardware in DESIGN §10.7; `tools/short_bitmaps.py` (HW-TESTING §8.16) checks it. The end-to-end test fails if the daemon sends such a bitmap.

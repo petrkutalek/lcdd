@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::constants::{DISPLAY, ORIENTATION, RESET_WAIT_TIMEOUT, WAIT_TIMEOUT};
 use crate::proto::{Orientation, Rect, rgb565};
-use crate::worker::{FlushReport, Power, Shared, State, Stats};
+use crate::worker::{FlushReport, Power, Shared, State, Stats, WorkerStatus};
 
 /// Upper bound for decoder allocations; a 320x480 RGBA image needs 600 KiB.
 const MAX_DECODE_ALLOC: u64 = 16 * 1024 * 1024;
@@ -59,6 +59,10 @@ pub struct Status {
     pub power: Power,
     pub brightness: u8,
     pub stats: Stats,
+    /// Progress of the serial worker. Defaults when missing, so a newer `lcdd-mcp` reads
+    /// the status of an older daemon.
+    #[serde(default)]
+    pub worker: WorkerStatus,
 }
 
 /// Response of the drawing operations.
@@ -98,6 +102,7 @@ impl Service {
             power: st.power,
             brightness: st.brightness,
             stats: st.stats.clone(),
+            worker: self.shared.worker_status(),
         }
     }
 

@@ -286,6 +286,21 @@ components:
           oneOf:
             - $ref: "#/components/schemas/FlushReport"
             - type: "null"
+    Worker:
+      type: object
+      description: Progress of the serial worker (DESIGN §4.8).
+      required: [phase, last_progress_ms, stalled]
+      properties:
+        phase:
+          type: string
+          enum: [connect, idle, hello, write, drain, reset, stopped]
+        last_progress_ms:
+          type: integer
+          minimum: 0
+          description: milliseconds since the worker last made progress; below about 1000 while idle
+        stalled:
+          type: boolean
+          description: no progress for 10 s; the device has typically stopped taking data, only a re-plug ends it
     Stats:
       type: object
       required: [flushes, commands, bytes, connects, resets, last_flush]
@@ -298,7 +313,7 @@ components:
         last_flush: { $ref: "#/components/schemas/FlushReport" }
     Status:
       type: object
-      required: [connected, sub_revision, width, height, orientation, power, brightness, stats]
+      required: [connected, sub_revision, width, height, orientation, power, brightness, stats, worker]
       properties:
         connected: { type: boolean, description: "the serial device is open" }
         sub_revision:
@@ -313,6 +328,7 @@ components:
           description: off-until-image switches to on with the first /image or /fill.
         brightness: { type: integer, minimum: 0, maximum: 100 }
         stats: { $ref: "#/components/schemas/Stats" }
+        worker: { $ref: "#/components/schemas/Worker" }
   responses:
     Drawn:
       description: Change sent to the device (wait=1).

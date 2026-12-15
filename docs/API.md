@@ -89,7 +89,8 @@ Response `200`, `application/json`:
     "connects": 1,
     "resets": 0,
     "last_flush": {"rects": 1, "bytes": 2406, "ms": 10}
-  }
+  },
+  "worker": {"phase": "idle", "last_progress_ms": 312, "stalled": false}
 }
 ```
 
@@ -107,6 +108,9 @@ Response `200`, `application/json`:
 | `stats.connects` | integer | successful (re)connects to the device |
 | `stats.resets` | integer | RESET commands sent to the device (`POST /reset`) |
 | `stats.last_flush` | object | the most recent transfer, see *Flush report* in §3.5 |
+| `worker.phase` | string | what the serial worker is doing: `connect` (opening the device or waiting for it), `idle`, `hello` (waiting for the device's identification), `write`, `drain` (waiting until the data has gone to the device), `reset` (waiting for the device to leave USB after `POST /reset`), `stopped` |
+| `worker.last_progress_ms` | integer | milliseconds since the serial worker last made progress; below about 1000 while it waits for work |
+| `worker.stalled` | bool | no progress for 10 s: the worker is blocked, typically because the device has stopped taking data (DESIGN §4.8). Drawing requests with `wait=1` then get `503`; only a re-plug of the display ends it |
 
 ### 3.2 `GET /framebuffer`
 

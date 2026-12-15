@@ -67,7 +67,14 @@ struct FillBody {
 /// Serves the REST API on `listen` until `stop` completes, then ends all connections and
 /// requests in progress and returns what `stop` returned. `stop` runs inside the runtime
 /// (e.g. `signal::stop_requested`) and is first polled before the address is bound.
-pub fn serve<T>(service: Arc<Service>, listen: SocketAddr, stop: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+/// `ready` is called inside the runtime once the address is bound, e.g. to notify systemd
+/// and to spawn further tasks; an error from it ends `serve`.
+pub fn serve<T>(
+    service: Arc<Service>,
+    listen: SocketAddr,
+    stop: impl Future<Output = io::Result<T>>,
+    ready: impl FnOnce() -> io::Result<()>,
+) -> io::Result<T> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(HTTP_WORKER_THREADS)
         .max_blocking_threads(HTTP_BLOCKING_THREADS)
@@ -86,6 +93,7 @@ pub fn serve<T>(service: Arc<Service>, listen: SocketAddr, stop: impl Future<Out
             .map_err(|e| io::Error::new(e.kind(), format!("cannot listen on {listen}: {e}")))?;
         eprintln!("lcdd: listening on http://{listen}");
         tokio::spawn(accept_loop(service, listener));
+        ready()?;
         stop.await
     });
     // drops the accept loop and every connection; a decode in progress may finish first

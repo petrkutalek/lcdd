@@ -542,7 +542,37 @@ Expected (the script prints the same):
 
 `GET /framebuffer` shows the same in any version; a row or the bar end missing on the panel only means that the device did not draw a bitmap the daemon sent. With an older daemon rows 3, 6 and 8 and the 3-, 6- and 8-pixel rectangles are missing, and rows 35, 38 and 40 end 3, 6 and 8 pixels short (DESIGN §10.7).
 
-### 8.17 What to report
+### 8.17 Readiness and watchdog under systemd (DESIGN §4.8)
+
+With the unit of `contrib/` (`Type=notify`, `WatchdogSec=20s`), after `sudo systemctl restart lcdd`:
+
+```bash
+systemctl status lcdd --no-pager | sed -n 1,8p
+```
+
+Expected: `active (running)` and a line `Status: "connected (USBMONITOR_3_5)"`. No `os error 1` and no `cannot notify systemd` in the log.
+
+The keep-alives arrive (the timestamp moves on between two calls a few seconds apart) and the worker is not stalled:
+
+```bash
+systemctl show -p WatchdogUSec,WatchdogTimestampMonotonic,NRestarts lcdd; sleep 3; systemctl show -p WatchdogTimestampMonotonic lcdd
+```
+
+```bash
+curl -s http://127.0.0.1:8523/status
+```
+
+Expected: `WatchdogUSec=20s`, a larger `WatchdogTimestampMonotonic` the second time, `NRestarts=0`; in the status `"worker":{"phase":"idle",...,"stalled":false}`.
+
+Unplug the display for 30 s, then replug it. Expected: `Status: "waiting for the device"` while it is unplugged, `connected (USBMONITOR_3_5)` again afterwards, and still `NRestarts=0`: an absent device does not trigger the watchdog.
+
+A display that stops taking data (DESIGN §10.8) cannot be provoked on purpose. When it happens, before re-plugging:
+
+1. Save the log: `journalctl -u lcdd -o short-precise --no-pager | tail -50`. Expected: `serial worker stalled: no progress for 10 s in phase …`, then within 20 s `Watchdog timeout` from systemd and a restart.
+2. Record where the worker blocks: as root, `cat /proc/$(systemctl show -p MainPID --value lcdd)/task/*/stack`.
+3. Try a re-enumeration without a re-plug and note whether the display recovers: first `authorized` (0, then 1) of the USB device in `/sys/bus/usb/devices/`, then the port's `disable` (1, then 0).
+
+### 8.18 What to report
 
 - The daemon log.
 - The JSON responses with `bytes` and `ms` from §8.2 and §8.3.
@@ -553,4 +583,5 @@ Expected (the script prints the same):
 - For USB packets (§8.13): the list of URB lengths.
 - For sustained load (§8.14): every change of power or brightness, and every area drawn wrong, with the time; for `17_command_codes`, the ticked bands that differ from the neighbor in the table.
 - For the reset (§8.15): the log lines, the time, whether the tty name changed, whether drawing works afterwards, and what the display showed after resume with and without the reset.
+- For the watchdog (§8.17): the `systemctl status` line `Status:`, `WatchdogTimestampMonotonic` before and after, `NRestarts`; for a display that stopped taking data, the log, the stacks and which re-enumeration helped.
 - Whether the expectations marked "Expected" held, especially: no white flash at start, a complete frame appearing at once, correct recovery after replug, and how the splash screen looks on the panel (colors, text sharpness).

@@ -5,11 +5,12 @@ use std::sync::Arc;
 use lcdd::cli::{self, Command, DaemonArgs, InitialPower, OnExit};
 use lcdd::constants::{DISPLAY, SPLASH_PNG, STOP_TIMEOUT};
 use lcdd::fb::Framebuffer;
+use lcdd::notify::{self, Notifier};
 use lcdd::proto::Rect;
 use lcdd::worker::{self, Power, Shared, State};
 #[cfg(feature = "hw-tests")]
 use lcdd::{bench, probe};
-use lcdd::{http, proto, service, signal};
+use lcdd::{http, proto, service, signal, watchdog};
 
 fn main() -> ExitCode {
     let cmd = match cli::parse(std::env::args().skip(1)) {
@@ -76,11 +77,29 @@ fn daemon(a: DaemonArgs) -> io::Result<()> {
     let shared = Arc::new(Shared::new(State::new(desired, power, a.brightness)));
     let service = Arc::new(service::Service::new(Arc::clone(&shared)));
 
+    // started by systemd with Type=notify: report readiness, status and the watchdog keep-alive
+    let notifier = Notifier::from_env()?.map(Arc::new);
+    let watchdog_interval = notifier.as_ref().and(notify::watchdog_interval());
+
     let _worker = worker::spawn(Arc::clone(&shared), a.device.clone());
-    let name = http::serve(service, a.listen, signal::stop_requested())?;
+    let ready = || {
+        if let Some(n) = &notifier {
+            n.send(notify::READY).map_err(|e| io::Error::new(e.kind(), format!("cannot notify systemd: {e}")))?;
+        }
+        if let Some(w) = watchdog_interval {
+            eprintln!("lcdd: systemd watchdog interval {} ms", w.as_millis());
+        }
+        tokio::spawn(watchdog::run(Arc::clone(&shared), notifier.clone(), watchdog_interval));
+        Ok(())
+    };
+    let name = http::serve(service, a.listen, signal::stop_requested(), ready)?;
 
     // HTTP has stopped, so nothing changes the state any more
     eprintln!("lcdd: {name} received; stopping");
+    if let Some(n) = &notifier {
+        // the keep-alives ended with the runtime; the worker may take up to STOP_TIMEOUT
+        let _ = n.send(notify::STOPPING);
+    }
     if !shared.stop(a.on_exit == OnExit::Off, STOP_TIMEOUT) {
         eprintln!("lcdd: serial worker did not finish within {} s; exiting", STOP_TIMEOUT.as_secs());
     }
