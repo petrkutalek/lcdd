@@ -95,6 +95,9 @@ class FakeDisplay:
         # True: read nothing, like firmware that has stopped taking data; writes of the
         # daemon block once the pty buffer is full
         self.frozen = False
+        # HELLOs to leave unanswered, and the answer to the others
+        self.hello_misses = 0
+        self.hello_reply = b"\x01" * 6
         self.plug()
 
     def plug(self):
@@ -140,7 +143,10 @@ class FakeDisplay:
         while len(buf) >= 6:
             head = bytes(buf[:6])
             if head == b"\x45" * 6:
-                os.write(master, b"\x01" * 6)
+                if self.hello_misses:
+                    self.hello_misses -= 1
+                else:
+                    os.write(master, self.hello_reply)
                 self.event("HELLO")
                 del buf[:6]
                 continue
@@ -365,6 +371,7 @@ def main():
         stop_keep_test(binary, os.path.join(tmp, "lcd5"))
         stop_disconnected_test(binary, os.path.join(tmp, "lcd6"))
         watchdog_test(binary, os.path.join(tmp, "lcd7"), os.path.join(tmp, "notify"))
+        hello_test(binary, os.path.join(tmp, "lcd8"))
         cli_test(binary)
     print(f"{check.failed} failure(s)")
     return 1 if check.failed else 0
@@ -586,6 +593,51 @@ def stop_test(fake, proc, log):
     time.sleep(0.1)
     text = "".join(log)
     check("stop: logged", "SIGTERM received; stopping" in text and "screen switched off" in text, text[-300:])
+
+
+def hello_test(binary, link):
+    """INIT sends HELLO again while it gets no reply, at most three times; any reply ends it."""
+    fake = FakeDisplay(link)
+    fake.hello_misses = 1
+    log = []
+    with subprocess.Popen([binary, "--listen", f"127.0.0.1:{PORT}", "--initial-power", "on", link],
+                          stderr=subprocess.PIPE, text=True) as proc:
+        threading.Thread(target=lambda: log.extend(proc.stderr), daemon=True).start()
+        try:
+            def reconnect(misses, reply=b"\x01" * 6):
+                fake.unplug()
+                wait_until(lambda: not request("GET", "/status")[1]["connected"], "disconnect detected")
+                fake.hello_misses, fake.hello_reply = misses, reply
+                fake.plug()
+                wait_until(connected, "reconnect")
+                wait_until(lambda: "ON" in fake.events, "screen on")
+                return fake.take_events(), request("GET", "/status")[1]
+
+            # one HELLO left unanswered, as seen on the module
+            wait_until(connected, "daemon connected")
+            wait_until(lambda: "ON" in fake.events, "screen on")
+            ev = fake.take_events()
+            st = request("GET", "/status")[1]
+            check("hello: answered at the second attempt", ev[:5] == ["HELLO", *INIT]
+                  and st["sub_revision"] == "USBMONITOR_3_5" and st["stats"]["hello_unanswered"] == 1, (ev[:5], st))
+            check("hello: second attempt logged", "HELLO answered at attempt 2 of 3" in "".join(log), "".join(log))
+
+            # no reply at all: three attempts, then INIT goes on
+            ev, st = reconnect(3)
+            check("hello: three attempts without a reply, then INIT", ev[:6] == ["HELLO", "HELLO", *INIT]
+                  and st["sub_revision"] is None and st["stats"]["hello_unanswered"] == 4, (ev[:6], st))
+            check("hello: missing reply logged", "no reply to HELLO after 3 attempts" in "".join(log), "".join(log))
+
+            # an unexpected reply is not retried and is logged in hex
+            ev, st = reconnect(0, b"\x02\x03")
+            check("hello: unexpected reply, one attempt", ev[:4] == INIT and st["sub_revision"] is None
+                  and st["stats"]["hello_unanswered"] == 4, (ev[:4], st))
+            check("hello: unexpected reply logged in hex", "unexpected HELLO reply (2 B: 02 03)" in "".join(log),
+                  "".join(log))
+            check("hello: no unknown commands", not fake.errors, fake.errors)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
 
 
 def daemon_on(binary, link, *extra):

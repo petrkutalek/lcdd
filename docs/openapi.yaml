@@ -303,13 +303,17 @@ components:
           description: no progress for 10 s; the device has typically stopped taking data, only a re-plug ends it
     Stats:
       type: object
-      required: [flushes, commands, bytes, connects, resets, last_flush]
+      required: [flushes, commands, bytes, connects, resets, hello_unanswered, last_flush]
       properties:
         flushes: { type: integer, minimum: 0 }
         commands: { type: integer, minimum: 0 }
         bytes: { type: integer, minimum: 0 }
         connects: { type: integer, minimum: 0 }
         resets: { type: integer, minimum: 0, description: "RESET commands sent (POST /reset)" }
+        hello_unanswered:
+          type: integer
+          minimum: 0
+          description: HELLOs without a reply within 1 s at (re)connect; each is sent again, up to 3 times
         last_flush: { $ref: "#/components/schemas/FlushReport" }
     Status:
       type: object

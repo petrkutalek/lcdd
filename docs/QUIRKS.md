@@ -97,7 +97,7 @@ Limits: the loss itself is not prevented, and a shifted bitmap stays wrong until
 
 ## 5. No acknowledgements
 
-The device answers only HELLO (`01 01 01 01 01 01`). Nothing confirms that a bitmap was drawn or a command was executed. The panel FB therefore holds what was sent, not what the panel shows, and quirks 1–3 cannot be detected at run time. lcdd relies on prevention. If the panel content is wrong, a client can redraw everything with `POST /refresh`, or restart the module with `POST /reset` (§8 below).
+The device answers only HELLO (`01 01 01 01 01 01`), and not always: after a re-enumeration it was seen to leave the first HELLO unanswered and to answer the next one, so INIT sends HELLO up to 3 times (DESIGN §4.3, §10.8). Nothing confirms that a bitmap was drawn or a command was executed. The panel FB therefore holds what was sent, not what the panel shows, and quirks 1–3 cannot be detected at run time. lcdd relies on prevention. If the panel content is wrong, a client can redraw everything with `POST /refresh`, or restart the module with `POST /reset` (§8 below).
 
 ## 6. Unknown state after power-up
 
