@@ -338,7 +338,7 @@ The parser uses std only. Unknown options, duplicated options, missing or out-of
 - Limits: request bodies (2 MiB for images, 4 KiB for JSON, refused by the announced length before anything is read), request head (16 KiB), timeouts for the head (10 s) and the body (30 s), at most 32 open connections (§6.2, §6.3), image dimensions and decoder allocations (`image::Limits`: at most 320×480 and 16 MiB), and coordinate checks with overflow-free arithmetic.
 - Bounded resources: 4 threads at rest (main, serial worker, 2 runtime workers), at most 4 more while images are decoded or PNGs encoded. The unit sets `TasksMax=16`.
 - Browser protection: `Origin` and `Host` checks, plus required content types (§6).
-- No `unsafe` in lcdd. termios goes through the safe `rustix` API.
+- No `unsafe` in lcdd, enforced by `unsafe_code = "forbid"` in `Cargo.toml` (library, binaries, tests). termios goes through the safe `rustix` API.
 - No file access at runtime. That allows the strict systemd sandbox of `contrib/lcdd.service`:
   - `ProtectSystem=strict`,
   - `DevicePolicy=closed` with `DeviceAllow=char-ttyACM rw` (`PrivateDevices=yes` would hide the tty),
