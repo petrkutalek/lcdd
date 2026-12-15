@@ -64,6 +64,14 @@ expect _lcdd 'lcdd --listen 127.0.0.1:' 8523
 expect _lcdd 'lcdd --background '
 expect _lcdd 'lcdd --brightness 10' 10 100
 expect _lcdd 'lcdd be' bench
+expect _lcdd 'lcdd us' usb-reset
+expect _lcdd 'lcdd usb-reset --' --method
+expect _lcdd 'lcdd usb-reset --method ' port authorized
+expect _lcdd 'lcdd usb-reset --method a' authorized
+expect _lcdd 'lcdd usb-reset --method port --'
+expect _lcdd 'lcdd usb-reset --brightness '
+expect _lcdd 'lcdd --method '
+expect _lcdd 'lcdd bench --method '
 expect _lcdd 'lcdd bench --' --brightness
 expect _lcdd 'lcdd probe --' --brightness
 expect _lcdd 'lcdd probe --brightness 5 --'

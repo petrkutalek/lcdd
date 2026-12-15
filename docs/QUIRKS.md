@@ -126,7 +126,9 @@ Seen once, after 13.5 h of regular drawing (DESIGN §10.8): the firmware stopped
 
 **Detection.** The serial worker records its progress; after 10 s without progress it counts as stalled (DESIGN §4.8). The daemon logs it, `GET /status` reports `worker.stalled`, and under systemd the keep-alives for `WatchdogSec=` stop, so systemd restarts the daemon. A stopping process can take 30 s more, because closing the tty waits for the unsent data (`closing_wait`).
 
-**Open.** Whether a re-enumeration without a power cycle (`authorized`, or disabling the USB port in sysfs) revives the display is not known; the root hub of the tested port cannot switch its power.
+**Recovery.** A re-plug. `lcdd usb-reset DEVICE` (as root) re-enumerates the USB device through sysfs without one: it disables and enables the port (default) or toggles `authorized`; the running daemon then reconnects by itself (DESIGN §4.8).
+
+**Open.** Whether that re-enumeration revives a display in this state is not known: it was tested only on a working display, and the root hub of the tested port cannot switch its power.
 
 ## Cost of the workarounds
 
@@ -200,4 +202,4 @@ Effect on typical content:
 2. **Pauses.** The vendor's program pauses 10 ms after the header and after the payload; lcdd does not. Whether the pauses would prevent the byte loss of quirk 3 is not known.
 3. **Probe step 5.** A single combined full frame was reported as drawn, which does not fit quirk 1 (DESIGN §10.3).
 4. **RESET** on the tested module (HW-TESTING §8.15).
-5. **Recovery from quirk 9** without a re-plug: re-enumeration through `authorized` or the port's `disable` in sysfs, on a display in that state.
+5. **Recovery from quirk 9** without a re-plug: `lcdd usb-reset` (port `disable` or `authorized`) on a display in that state.
