@@ -18,6 +18,10 @@ tokio = { version = "1.54.1", features = ["net", "rt-multi-thread", "signal", "s
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "test-util"] }
 
+[lints.rust]
+# no unsafe code in this crate (library, binaries, tests); docs/DESIGN.md §8
+unsafe_code = "forbid"
+
 [features]
 # hardware tools `lcdd bench` and `lcdd probe` (cargo build --features hw-tests)
 hw-tests = []
