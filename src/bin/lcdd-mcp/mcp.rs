@@ -162,7 +162,8 @@ fn tool_definitions() -> Value {
             "name": "get_status",
             "title": "Display status",
             "description": "Display state: connected, power (on / off / off-until-image), brightness, size, \
-                            orientation, transfer statistics.",
+                            orientation, transfer statistics, and whether the daemon's serial worker is \
+                            stalled because the display stopped taking data (only a re-plug helps).",
             "inputSchema": object_schema(json!({}), &[]),
             "annotations": read_only,
         },
@@ -343,6 +344,7 @@ mod tests {
                 power: Power::On,
                 brightness: 50,
                 stats: Stats::default(),
+                worker: Default::default(),
             }
         }
         fn log(&self, s: String) {

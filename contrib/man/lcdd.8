@@ -44,11 +44,23 @@ accepting drawing requests and tries to open
 again; after a reconnect it redraws the whole display.
 .PP
 All configuration comes from the command line.
-The daemon reads no configuration file and no environment variables.
+The daemon reads no configuration file; the only environment variables it reads
+are those of the systemd service manager (see
+.BR ENVIRONMENT ).
 At runtime it opens only
-.I device
-and the listening socket.
+.IR device ,
+the listening socket and, under systemd, the notification socket.
 Log messages go to standard error.
+.PP
+The daemon notices when the serial device stops taking data while it stays
+connected: after 10 s without progress it logs
+.BR "serial worker stalled" ,
+reports
+.B \(dqstalled\(dq: true
+in
+.B GET /status
+and stops the watchdog keep-alives to systemd.
+Only a re-plug of the display ends this state.
 .PP
 The separate program
 .BR lcdd\-mcp (1)
@@ -236,6 +248,31 @@ or
 .B probe
 in a build without the feature
 .BR hw\-tests .
+.SH ENVIRONMENT
+.TP
+.B NOTIFY_SOCKET
+Set by systemd for
+.BR Type=notify .
+The daemon sends
+.B READY=1
+once it listens,
+.B STATUS=
+with the device state, and
+.B STOPPING=1
+when it stops
+.RB ( sd_notify (3)).
+A path or an abstract name
+.RB ( @ name)
+is supported; any other value, or a socket the sandbox does not allow
+.RB ( AF_UNIX ),
+ends the daemon with exit status 1.
+.TP
+.BR WATCHDOG_USEC ", " WATCHDOG_PID
+Set by systemd for
+.BR WatchdogSec= .
+While the serial worker makes progress, the daemon sends
+.B WATCHDOG=1
+at least four times per interval.
 .SH SECURITY
 The HTTP API has no authentication and no TLS.
 Any client that can reach the listen address can draw on the display, switch it

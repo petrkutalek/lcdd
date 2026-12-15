@@ -194,7 +194,7 @@ lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 
 The same reference, with exit codes, is in the man pages `lcdd(8)` and `lcdd-mcp(1)` ([contrib/man/](contrib/man/), see [Install](#install)).
 
-All configuration comes from the command line. The daemon reads no configuration file and no environment variables. At runtime it opens only the serial device and the listening socket.
+All configuration comes from the command line. The daemon reads no configuration file; the only environment variables it reads are those of systemd (`NOTIFY_SOCKET`, `WATCHDOG_USEC`, `WATCHDOG_PID`, see [Readiness and watchdog](#readiness-and-watchdog)). At runtime it opens only the serial device, the listening socket and, under systemd, the notification socket.
 
 ### Benchmark
 
@@ -334,7 +334,7 @@ cargo build --locked --release && uv run tests/e2e.py target/release/lcdd
 
 `tests/completion.sh` calls the completion functions with prepared command lines, without a terminal. `cargo test` checks that every option in `--help` appears in the man page and the completion of each binary, and that the man pages carry the crate version.
 
-The end-to-end test starts the daemon against a simulated display on a pseudo-terminal. The simulated display decodes the protocol and keeps its own framebuffer. The test checks pixel equality with `/framebuffer`, command order around power on/off, the error codes, the HTTP connection limits (keep-alive, timeouts, body and header sizes, connection count), the MCP bridge (`lcdd-mcp`, which must be next to `lcdd`), reconnect after a simulated unplug, the splash screen, `POST /reset` with a simulated re-enumeration, and what the daemon sends when it stops (`--on-exit`).
+The end-to-end test starts the daemon against a simulated display on a pseudo-terminal. The simulated display decodes the protocol and keeps its own framebuffer. The test checks pixel equality with `/framebuffer`, command order around power on/off, the error codes, the HTTP connection limits (keep-alive, timeouts, body and header sizes, connection count), the MCP bridge (`lcdd-mcp`, which must be next to `lcdd`), reconnect after a simulated unplug, the splash screen, `POST /reset` with a simulated re-enumeration, what the daemon sends when it stops (`--on-exit`), and the systemd notifications (`READY=1`, `STATUS=`, `WATCHDOG=1`, `STOPPING=1`) with a simulated display that stops reading, which must stall the worker and stop the keep-alives until it reads again.
 
 ## MCP
 
@@ -401,6 +401,12 @@ The HTTP API has **no authentication and no TLS**. With this unit, every host in
 - `systemctl stop`, a restart and the shutdown of the computer send `SIGTERM`. With the default `--on-exit off` the daemon then switches the screen off and exits with status 0, within about 4 s at most (requests in progress get 1 s, a full frame in progress is completed). Many computers keep USB powered while off (standby power), so without this the display would stay lit with its last content.
 - `Restart=always` with `RestartSec=2` restarts the daemon if the process exits.
 
+### Readiness and watchdog
+
+- `Type=notify`: the daemon reports to systemd when it listens (`READY=1`) and shows the device state in `systemctl status` (`Status: "connected (USBMONITOR_3_5)"`, `"waiting for the device"`).
+- `WatchdogSec=20s`: the display's firmware can stop taking data while it stays on USB ([docs/QUIRKS.md](docs/QUIRKS.md) item 9). The daemon then blocks in a write without a timeout. It logs `serial worker stalled` after 10 s, `GET /status` reports `"stalled": true` in `worker`, and the keep-alives to systemd stop, so systemd aborts and restarts the daemon at the latest 30 s after the stall began.
+- A restart alone does not revive such a display; it needs a re-plug ([docs/DESIGN.md §4.8](docs/DESIGN.md#48-watchdog)). The old process may take up to 30 s to end, because closing the tty waits for the data the device does not take.
+
 ### After a system resume
 
 If the display shows wrong content after suspend or hibernation while the daemon keeps running (the device stayed on USB), a sleep hook can restart it with `POST /reset`; the daemon then reconnects and redraws everything. Not tested on hardware yet (HW-TESTING §8.15). Install as `/usr/lib/systemd/system-sleep/lcdd` and make it executable:
@@ -418,6 +424,7 @@ exit 0
 
 - `DynamicUser=yes` runs the daemon as a temporary unprivileged user. `SupplementaryGroups=` gives it access to the serial device: `dialout` on Debian, Ubuntu and Fedora, `uucp` on Arch.
 - `DevicePolicy=closed` with `DeviceAllow=char-ttyACM rw` permits ttyACM devices in addition to the standard pseudo-devices such as `/dev/null`.
+- `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`: TCP for the API, `AF_UNIX` only for the notifications to systemd. Without `AF_UNIX` the daemon cannot report `READY=1` and exits with an error.
 - The `Protect*`, `Restrict*`, capability and system call settings limit access to the file system and the kernel.
 - `TasksMax=16` and `MemoryMax=128M` limit resources. The daemon has a fixed number of threads: 4, and at most 8 while images are decoded, independent of the number of connections. At most 32 connections are open at a time, each with a request body of at most 2 MiB, so request bodies take at most 64 MiB.
 

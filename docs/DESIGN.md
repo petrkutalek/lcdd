@@ -219,9 +219,9 @@ The SVG uses the fonts Inter and JetBrains Mono (both SIL Open Font License); a 
 `SIGTERM` (`systemctl stop`, shutdown) and `SIGINT` (Ctrl+C) stop the daemon in this order:
 
 1. `signal::stop_requested` (tokio's signal handling) completes. It is polled once before the address is bound, so the handlers are in place before the first request.
-2. `http::serve` shuts the runtime down: the accept loop, every connection and every request in progress end. Blocking work in progress (decoding, PNG encoding) gets up to 1 s (`HTTP_STOP_TIMEOUT`). After this nothing changes the state any more.
+2. `http::serve` shuts the runtime down: the accept loop, every connection and every request in progress end. Blocking work in progress (decoding, PNG encoding) gets up to 1 s (`HTTP_STOP_TIMEOUT`). After this nothing changes the state any more. Under systemd the daemon sends `STOPPING=1` (§4.8).
 3. `Shared::stop` sets `State::lifecycle` to `Stopping` and wakes the worker. The worker completes the flush in progress, so no bitmap is cut off and the panel does not wait for pixel data that never comes (§3.3 item 2). With `--on-exit off` it then sends `SCREEN_OFF`, if the screen is on, followed by `tcdrain()`, closes the port and sets `Stopped`. Nothing follows `SCREEN_OFF`, so the screen goes off completely, backlight included (§3.3 item 7).
-4. The main thread waits for `Stopped` for at most 3 s (`STOP_TIMEOUT`: a full frame takes 1.25 s) and exits with status 0. If the worker does not finish in time, e.g. because a write to the device blocks, the daemon logs it and exits anyway.
+4. The main thread waits for `Stopped` for at most 3 s (`STOP_TIMEOUT`: a full frame takes 1.25 s) and exits with status 0. If the worker does not finish in time, e.g. because a write to the device blocks, the daemon logs it and exits anyway; closing the tty can then delay the end of the process by up to 30 s (§4.8).
 
 While the device is unplugged, the worker waits for its next open attempt; the stop request ends that wait, so the daemon exits at once. `--on-exit keep` skips `SCREEN_OFF` and leaves the last content on.
 
@@ -245,6 +245,33 @@ Stable device paths matter here: the device may come back as another `ttyACM` nu
 Use: the daemon cannot see when the panel content is wrong (§3.3 item 1). A reset gives a client or a sleep hook a way to bring the module to a known state without a replug, e.g. after a system resume, where turing-smart-screen-python reports corrupted content and lost orientation while the device stayed on USB (issues #591, #419, PR #1069).
 
 Risk: reports in turing-smart-screen-python say that a reset can leave some modules unusable until replugged. The Python program resets at every start unless `RESET_ON_STARTUP: false`, and its wiki recommends `false` for the Turing 3.5" with a separate mainboard. In issue #562 a rev. A module failed after about 30 minutes with the reset and ran 6 hours without it. In PR #1138 a reset at start left a unit ignoring drawing until it was replugged. lcdd therefore never resets on its own. Not yet tested on the module used here (HW-TESTING §8.15).
+
+### 4.8 Watchdog
+
+The firmware can stop taking data while the module stays on USB (§10.8). The bulk OUT transfers then never complete: `write()` blocks once the driver's buffers are full, and `tcdrain()` blocks with fewer bytes. Neither has a timeout, and the descriptor reports no hang-up, so the serial worker blocks for good. Before this section the daemon did not notice: HTTP kept answering, `GET /status` showed `connected: true`, and every `wait=1` request got `503`.
+
+**Detection.** The worker records its progress outside the state lock: a `Phase` (`connect`, `idle`, `hello`, `write`, `drain`, `reset`, `stopped`) and the time of the last progress, both atomics in `Shared`, set by `Shared::beat` before every step that can block and at least once per second while idle or while the device is absent. Its longest regular steps are the wait for the hang-up after RESET (5 s, with progress every 20 ms), a full frame (~1.25 s) and the HELLO reply (1 s per read). After `STALL_LIMIT` (10 s) without progress the worker counts as stalled. The time is `Instant` (`CLOCK_MONOTONIC`), which stands still during suspend, so a resume is not taken for a stall. `GET /status` reports it as `worker.phase`, `worker.last_progress_ms` and `worker.stalled` (API §3.1). An absent device is not a stall: the worker keeps retrying the open.
+
+**Monitor.** A task of the HTTP runtime (`watchdog::run`) checks the worker once per second. When a stall begins it logs `serial worker stalled: no progress for N s in phase P`, and `serial worker resumed` when it ends. The task reads the connection state under the lock, so a deadlocked lock also ends its reports.
+
+**systemd.** With `Type=notify` systemd passes `$NOTIFY_SOCKET`; `notify.rs` sends datagrams to it with `std::os::unix::net::UnixDatagram` (std only, no libsystemd, no unsafe code; abstract addresses `@name` through `std::os::linux::net::SocketAddrExt`):
+
+| Message | When |
+|---|---|
+| `READY=1` | the listening address is bound |
+| `STATUS=…` | on change: `connected (USBMONITOR_3_5)`, `waiting for the device`, `serial worker stalled in phase P: …` |
+| `WATCHDOG=1` | with `WatchdogSec=` (`$WATCHDOG_USEC`, `$WATCHDOG_PID`): on every monitor tick while the worker is not stalled, at least four times per interval |
+| `STOPPING=1` | after `SIGTERM`/`SIGINT`, when HTTP has stopped (§4.6) |
+
+A `$NOTIFY_SOCKET` that cannot be used (an unsupported address such as `vsock:`, or no `AF_UNIX` socket allowed by the sandbox) ends the daemon with status 1: systemd would otherwise wait for `READY=1` until its start timeout. Without `$NOTIFY_SOCKET` nothing is sent; the stall is still logged and reported by `GET /status`.
+
+The unit sets `WatchdogSec=20s`. A stall that begins at t0 stops the keep-alives at t0 + 10 s; systemd aborts the daemon (`SIGABRT`) at the latest at t0 + 30 s and restarts it (`Restart=always`). The watchdog also catches a stalled runtime.
+
+**Limits.**
+
+- A restart does not revive such a display. In §10.8 two new processes blocked again in INIT; only a re-plug helped. The watchdog therefore makes the fault visible and restarts the daemon, but the recovery of the device is still manual.
+- A process that ends while the worker is blocked does not exit at once: closing the tty waits for the unsent data up to the port's `closing_wait`, 30 s by default (`TIOCGSERIAL` on the module: `closing_wait=30.00 s`). `SIGKILL` does not shorten that wait (§10.8). Changing `closing_wait` needs `CAP_SYS_ADMIN`, so the daemon cannot do it itself.
+- A display that stops taking data while nothing is drawn is noticed with the next flush.
 
 ## 5. Diff → rectangles
 
@@ -339,10 +366,11 @@ The parser uses std only. Unknown options, duplicated options, missing or out-of
 - Bounded resources: 4 threads at rest (main, serial worker, 2 runtime workers), at most 4 more while images are decoded or PNGs encoded. The unit sets `TasksMax=16`.
 - Browser protection: `Origin` and `Host` checks, plus required content types (§6).
 - No `unsafe` in lcdd, enforced by `unsafe_code = "forbid"` in `Cargo.toml` (library, binaries, tests). termios goes through the safe `rustix` API.
-- No file access at runtime. That allows the strict systemd sandbox of `contrib/lcdd.service`:
+- No file access at runtime. Besides the device and the listening socket, the daemon uses only systemd's notification socket, when `$NOTIFY_SOCKET` is set (§4.8). That allows the strict systemd sandbox of `contrib/lcdd.service`:
   - `ProtectSystem=strict`,
   - `DevicePolicy=closed` with `DeviceAllow=char-ttyACM rw` (`PrivateDevices=yes` would hide the tty),
   - `IPAddressDeny=any` with `IPAddressAllow=` for `localhost` and `192.168.0.0/16`,
+  - `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6` (`AF_UNIX` for the notifications only),
   - `SystemCallFilter=@system-service`,
   - `MemoryDenyWriteExecute=yes`.
 - The process command line is readable by every local user (`/proc/<pid>/cmdline`, unless `/proc` is mounted with `hidepid`). The current options contain no secrets.
@@ -591,6 +619,31 @@ A first fix enlarged only rectangles of 3, 6 or 8 pixels and wrote a last payloa
 
 With the corrected fix (`diff::drawable` on the last packet), `tools/short_bitmaps.py` showed every row complete and 1 px longer than the one above, rows 35, 38 and 40 included, all small shapes, and the 161×8 bar with a straight end.
 
+### 10.8 Display that stops taking data (2026-12-15)
+
+The daemon (2.3.0, unit of `contrib/`) had run for 13.5 h with a client drawing regularly. The display then stopped showing changes. The kernel log has no USB event until the re-plug, and the daemon logged nothing.
+
+| Time | Event |
+|---|---|
+| 07:44:38 | `systemctl restart`: `SIGTERM received; stopping` |
+| 07:44:41 | `serial worker did not finish within 3 s; exiting` |
+| 07:45:08 | `State 'stop-sigterm' timed out. Killing.` (`TimeoutStopSec=30s`), `SIGKILL` |
+| 07:45:11.9 | process gone, 30.4 s after `exiting`; result `timeout` |
+| 07:45:12 | new process: `listening`, but neither `connected` nor `cannot open` |
+| 07:45:24–07:45:57 | the same again: worker does not finish, the process ends 30.1 s after `exiting` |
+| 07:45:58 | third process: `listening`, nothing more for 34 s |
+| 07:46:32 | re-plug: `unexpected HELLO reply`, `connected (unknown)`, 4.5 ms later `write failed: Input/output error`, then `No such file or directory` |
+| 07:46:36 | `connected (USBMONITOR_3_5)`; the display works |
+
+Findings:
+
+- The worker of the first process was blocked in `write()` or `tcdrain()`: `Shared::stop` waits 3 s, and nothing else in the worker takes that long.
+- The firmware took no data and did not answer HELLO: the third process logged its connect only at the re-plug, with no HELLO reply, so it had been blocked in the `tcdrain()` of INIT (`worker::init`) for 34 s. A restart of the daemon does not help; RESET cannot help either, because the firmware does not read it.
+- Each process ended about 30 s after `exiting`, also when `SIGKILL` came 3 s earlier: closing the tty waited for the unsent data (`closing_wait`, 30 s on the module, §4.8).
+- Re-enumeration without a power cycle, tested on a working display: `authorized` 0 → 1 in sysfs, and disabling and enabling the USB port (`disable` of the port in sysfs). The daemon noticed the hang-up and reconnected within 3–4 s in both cases. After `authorized` the first HELLO was not answered twice (`unknown`); after the port was disabled and enabled it was. In a separate check the module left the first of five HELLOs unanswered and answered the others. Whether either method revives a display in this state is not known yet: the root hub of the port has no power switching (`wHubCharacteristics 0x000a`), so only a re-plug cuts its power.
+
+The daemon now detects this state (§4.8).
+
 ## 11. MCP bridge (`lcdd-mcp`)
 
 ![mcp](mcp.svg)
@@ -706,14 +759,16 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `src/serial.rs` | tty open/configure, write, drain, read with timeout, hang-up check | done |
 | `src/fb.rs` | framebuffer, alpha compositing | done, tests |
 | `src/diff.rs` | diff → rectangles | done, tests (incl. randomized coverage test) |
-| `src/worker.rs` | shared state, flush log, serial worker, power sequencing, reconnect, stop, reset | done, tests (flush log, stop) |
+| `src/worker.rs` | shared state, flush log, serial worker, power sequencing, reconnect, stop, reset, progress (`Phase`, §4.8) | done, tests (flush log, stop, progress) |
 | `src/signal.rs` | `SIGTERM`/`SIGINT` as a future (§4.6) | done, e2e-tested |
+| `src/notify.rs` | systemd notifications (`sd_notify` protocol), watchdog interval (§4.8) | done, tests, e2e-tested |
+| `src/watchdog.rs` | health monitor: stall of the serial worker, `STATUS=`, `WATCHDOG=1` (§4.8) | done, tests, e2e-tested |
 | `src/service.rs` | async service layer (`Service`), waiting for flushes, decoding and encoding off the runtime threads, types shared with the MCP bridge, color and image-format parsing | done, tests |
 | `src/http.rs` | tokio runtime and its shutdown, accept loop and connection limit, hyper server settings, REST routes, body limits, validation, Origin/Host checks | done, tests |
 | `build.rs` | embeds the short git commit hash for `--version` (`LCDD_GIT_HASH`) | done |
 | `src/bench.rs` | benchmark (feature `hw-tests`) | done |
 | `src/probe.rs` | interactive hardware checks (feature `hw-tests`) | done |
-| `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp`, `POST /reset` with a simulated re-enumeration and the stop (`--on-exit`); one keep-alive connection for its requests | done |
+| `tests/e2e.py` | end-to-end test against a simulated display on a pty, incl. the MCP bridge `lcdd-mcp`, `POST /reset` with a simulated re-enumeration, the stop (`--on-exit`) and the systemd notifications with a display that stops reading; one keep-alive connection for its requests | done |
 | `contrib/lcdd.service` | hardened systemd unit (README, systemd) | done, run on hardware (§10.6) |
 | `contrib/arch/` | Arch Linux package: `PKGBUILD` (latest signed release tag), `lcdd.install`, `Makefile`, signing keys in `keys/pgp/` | done |
 | `contrib/man/lcdd.8`, `contrib/man/lcdd-mcp.1` | man pages (man(7) macros) | done, `mandoc -T lint`; options and version checked by `cargo test` |
