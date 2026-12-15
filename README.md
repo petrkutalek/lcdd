@@ -194,7 +194,7 @@ lcdd probe [--brightness 0..100] <DEVICE>     (feature hw-tests)
 
 The same reference, with exit codes, is in the man pages `lcdd(8)` and `lcdd-mcp(1)` ([contrib/man/](contrib/man/), see [Install](#install)).
 
-All configuration comes from the command line. The daemon reads no configuration file and no environment variables. At runtime it opens only the serial device and the listening socket.
+All configuration comes from the command line. The daemon reads no configuration file; the only environment variables it reads are those of systemd (`NOTIFY_SOCKET`, `WATCHDOG_USEC`, `WATCHDOG_PID`, see [Readiness and watchdog](#readiness-and-watchdog)). At runtime it opens only the serial device, the listening socket and, under systemd, the notification socket.
 
 ### Benchmark
 
