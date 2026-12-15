@@ -9,6 +9,7 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 - systemd notifications without libsystemd (std only, no unsafe code): with `$NOTIFY_SOCKET` the daemon sends `READY=1` once it listens, `STATUS=` with the device state (`connected (USBMONITOR_3_5)`, `waiting for the device`, `serial worker stalled in phase P: …`) and `STOPPING=1`; with `$WATCHDOG_USEC` it sends `WATCHDOG=1` at least four times per interval while the worker is not stalled. A `$NOTIFY_SOCKET` that cannot be used ends the daemon with exit status 1. Without these variables nothing changes.
 - `contrib/lcdd.service`: `Type=notify` (was `Type=exec`), `WatchdogSec=20s` (systemd restarts the daemon at the latest 30 s after a stall began), and `AF_UNIX` in `RestrictAddressFamilies=` for the notifications. A unit copied from an earlier release keeps working with `Type=exec`; with `Type=notify` it needs `AF_UNIX`.
 - The end-to-end test receives the notifications on a datagram socket and checks the stall with a simulated display that stops reading. DESIGN §4.8 and §10.8, QUIRKS item 9, HW-TESTING §8.17, the README (systemd), the man page (`ENVIRONMENT`), API §3.1 and `docs/openapi.yaml` describe it.
+- `Cargo.toml` forbids unsafe code (`[lints.rust] unsafe_code = "forbid"`) in the library, both binaries and the tests, so a new `unsafe` block fails the build and CI. The crate had none before. No change in behavior.
 
 ## 2.3.0 – 2026-12-08
 
