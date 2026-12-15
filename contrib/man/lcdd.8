@@ -9,12 +9,19 @@ lcdd \- HTTP daemon for 3.5\(dq USB LCD modules (UsbMonitor rev.\& A)
 .OP \-\-background RRGGBB
 .OP \-\-initial\-power mode
 .OP \-\-on\-exit mode
+.OP \-\-stall\-file path
 .I device
 .YS
 .SY lcdd
 .B usb\-reset
 .OP \-\-method port|authorized
 .I device
+.YS
+.SY lcdd
+.B usb\-reset
+.OP \-\-method port|authorized
+.B \-\-stall\-file
+.I path
 .YS
 .SY lcdd
 .B bench
@@ -54,7 +61,9 @@ are those of the systemd service manager (see
 .BR ENVIRONMENT ).
 At runtime it opens only
 .IR device ,
-the listening socket and, under systemd, the notification socket.
+the listening socket, under systemd the notification socket and, with
+.BR \-\-stall\-file ,
+the stall file.
 Log messages go to standard error.
 .PP
 The daemon notices when the serial device stops taking data while it stays
@@ -158,6 +167,24 @@ A display that stays powered while the computer is off (USB standby power)
 stays dark with
 .BR off .
 .TP
+.BI \-\-stall\-file " path"
+Create the file
+.I path
+when the serial worker has made no progress for 10 s, and remove it when the
+worker makes progress again.
+A stall file left from an earlier run is removed at start, and the file is
+removed when the daemon stops.
+The file holds the absolute path of
+.I device
+and a newline, and appears by a rename.
+Its directory must exist.
+.B lcdd usb\-reset \-\-stall\-file
+reads it; the unit
+.I lcdd\-recover.path
+watches it (see
+.BR FILES ).
+Default: no stall file.
+.TP
 .BR \-h ", " \-\-help
 Print a usage summary and exit.
 .TP
@@ -191,6 +218,16 @@ Sets the device's
 .B authorized
 attribute to 0 for 2 s, then to 1: the device is deconfigured and configured
 again, without a reset of the port.
+.TP
+.BI \-\-stall\-file " path"
+Takes
+.I device
+from the daemon's stall file
+.I path
+and removes the file, before the re-enumeration.
+Without the file there is nothing to do and the exit status is 0: the stall
+has ended.
+A file that does not hold one absolute path is removed and is an error.
 .RE
 .PP
 The hardware tools are available only in builds with the cargo feature
@@ -326,6 +363,17 @@ systemd unit, installed from
 of the source distribution.
 The service is started when the display device appears and runs in a sandbox
 under a dynamic user.
+.TP
+.I /run/lcdd/stalled
+The stall file of the unit
+.RB ( \-\-stall\-file ).
+.TP
+.IR /etc/systemd/system/lcdd\-recover.path ", " /etc/systemd/system/lcdd\-recover.service
+Automatic recovery, from
+.IR contrib/ :
+when the stall file appears, the path unit starts the service, which runs
+.B lcdd usb\-reset \-\-stall\-file /run/lcdd/stalled
+as root, at most 3 times in 30 min.
 .SH EXAMPLES
 Start the daemon on the default address; the screen stays off until the first drawing request:
 .PP
@@ -364,5 +412,6 @@ sudo lcdd usb\-reset /dev/serial/by\-path/pci\-0000:00:14.0\-usb\-0:4:1.0
 .SH SEE ALSO
 .BR lcdd\-mcp (1),
 .BR systemd.exec (5),
+.BR systemd.path (5),
 .BR tty (4),
 .BR udev (7)

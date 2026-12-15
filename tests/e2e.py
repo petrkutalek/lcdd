@@ -370,9 +370,9 @@ def main():
         stop_during_flush_test(binary, os.path.join(tmp, "lcd4"))
         stop_keep_test(binary, os.path.join(tmp, "lcd5"))
         stop_disconnected_test(binary, os.path.join(tmp, "lcd6"))
-        watchdog_test(binary, os.path.join(tmp, "lcd7"), os.path.join(tmp, "notify"))
+        watchdog_test(binary, os.path.join(tmp, "lcd7"), os.path.join(tmp, "notify"), os.path.join(tmp, "stalled"))
         hello_test(binary, os.path.join(tmp, "lcd8"))
-        cli_test(binary)
+        cli_test(binary, tmp)
     print(f"{check.failed} failure(s)")
     return 1 if check.failed else 0
 
@@ -442,7 +442,7 @@ def mcp_tests(fake, mcp_binary):
         check("mcp stdio: logs only on stderr", "forwarding" in err, err)
 
 
-def cli_test(binary):
+def cli_test(binary, tmp):
     """Options that do not exist end the program with exit code 2."""
     r = subprocess.run([binary, "--max-body", "4096", "/dev/null"], capture_output=True, text=True, timeout=5)
     check("cli: unknown option -> exit code 2", r.returncode == 2 and "unknown option" in r.stderr, r.stderr)
@@ -459,6 +459,28 @@ def cli_test(binary):
     r = subprocess.run([binary, "usb-reset", "--method", "power", "/dev/null"], capture_output=True, text=True,
                        timeout=5)
     check("cli: usb-reset --method power -> exit code 2", r.returncode == 2 and "--method" in r.stderr, r.stderr)
+    # usb-reset --stall-file: no file, nothing to do; a file is removed before the reset
+    stall = os.path.join(tmp, "cli-stalled")
+    r = subprocess.run([binary, "usb-reset", "--stall-file", stall], capture_output=True, text=True, timeout=5)
+    check("cli: usb-reset without a stall file -> exit code 0", r.returncode == 0
+          and "nothing to do" in r.stderr, r.stderr)
+    with open(stall, "w") as f:
+        f.write("/dev/null\n")
+    r = subprocess.run([binary, "usb-reset", "--stall-file", stall], capture_output=True, text=True, timeout=5)
+    check("cli: usb-reset of the device in a stall file: file removed, non-USB refused", r.returncode == 1
+          and not os.path.exists(stall) and "not a USB serial device" in r.stderr, r.stderr)
+    with open(stall, "w") as f:
+        f.write("dev/null\n")
+    r = subprocess.run([binary, "usb-reset", "--stall-file", stall], capture_output=True, text=True, timeout=5)
+    check("cli: usb-reset of an invalid stall file -> exit code 1, removed", r.returncode == 1
+          and not os.path.exists(stall) and "invalid stall file" in r.stderr, r.stderr)
+    r = subprocess.run([binary, "usb-reset", "--stall-file", stall, "/dev/null"], capture_output=True, text=True,
+                       timeout=5)
+    check("cli: usb-reset with a device and --stall-file -> exit code 2", r.returncode == 2, r.stderr)
+    r = subprocess.run([binary, "--stall-file", "/nonexistent/lcdd/stalled", "/dev/null"], capture_output=True,
+                       text=True, timeout=5)
+    check("cli: --stall-file in a missing directory -> exit code 1", r.returncode == 1
+          and "does not exist" in r.stderr, r.stderr)
 
 
 class NotifyListener:
@@ -500,16 +522,20 @@ class NotifyListener:
         return st[-1] if st else None
 
 
-def watchdog_test(binary, link, notify_path):
+def watchdog_test(binary, link, notify_path, stall_path):
     """Type=notify: READY=1, STATUS=, WATCHDOG=1 while the worker makes progress; a display
-    that stops reading stalls the worker, which stops the keep-alives until it resumes."""
+    that stops reading stalls the worker, which stops the keep-alives until it resumes. The
+    stall file exists while the worker is stalled."""
     fake = FakeDisplay(link)
     listener = NotifyListener(notify_path)
     log = []
     env = dict(os.environ, NOTIFY_SOCKET=notify_path, WATCHDOG_USEC="2000000")
     env.pop("WATCHDOG_PID", None)
+    # left from an earlier run: the daemon removes it at start
+    with open(stall_path, "w") as f:
+        f.write("stale\n")
     with contextlib.closing(listener), subprocess.Popen(
-        [binary, "--listen", f"127.0.0.1:{PORT}", "--initial-power", "on", link],
+        [binary, "--listen", f"127.0.0.1:{PORT}", "--initial-power", "on", "--stall-file", stall_path, link],
         stderr=subprocess.PIPE, text=True, env=env,
     ) as proc:
         threading.Thread(target=lambda: log.extend(proc.stderr), daemon=True).start()
@@ -527,6 +553,7 @@ def watchdog_test(binary, link, notify_path):
             st = request("GET", "/status")[1]
             check("status: worker idle, not stalled", st["worker"]["phase"] == "idle"
                   and not st["worker"]["stalled"] and st["worker"]["last_progress_ms"] < 1500, st["worker"])
+            check("stall file: stale file removed at start", not os.path.exists(stall_path))
 
             # the display stops reading: a full frame fills the pty buffer and write() blocks
             fake.frozen = True
@@ -545,6 +572,13 @@ def watchdog_test(binary, link, notify_path):
             check("stall: STATUS names the stall", (listener.last_status() or "").startswith(
                 "STATUS=serial worker stalled in phase "), listener.last_status())
             check("stall: logged once", "".join(log).count("serial worker stalled") == 1, "".join(log)[-400:])
+            wait_until(lambda: os.path.exists(stall_path), "stall file created", timeout=2)
+            with open(stall_path, "rb") as f:
+                content = f.read()
+            check("stall file: holds the absolute device path", content == os.path.abspath(link).encode() + b"\n",
+                  content)
+            check("stall file: no temporary file left", os.listdir(os.path.dirname(stall_path)).count(
+                os.path.basename(stall_path) + ".tmp") == 0)
 
             # the display reads again: the frame completes, the keep-alives resume
             fake.frozen = False
@@ -555,6 +589,7 @@ def watchdog_test(binary, link, notify_path):
                   == "STATUS=connected (USBMONITOR_3_5)" and "serial worker resumed" in "".join(log),
                   (listener.last_status(), "".join(log)[-200:]))
             check("stall ended: the full frame arrived", ("BITMAP", 0, 0, 320, 480) in fake.take_events())
+            wait_until(lambda: not os.path.exists(stall_path), "stall file removed", timeout=2)
 
             t3 = time.monotonic()
             proc.send_signal(signal.SIGTERM)

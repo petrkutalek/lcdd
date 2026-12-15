@@ -9,12 +9,17 @@
 //!   (`authorized` 0, then 1), without a reset of the port.
 //!
 //! The running daemon notices the hang-up and reconnects by itself.
+//!
+//! With `--stall-file` the device path comes from the daemon's stall file
+//! (crate::stallfile), for the automatic recovery by contrib/lcdd-recover.path.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use crate::stallfile;
 
 /// Where sysfs is mounted.
 const SYS: &str = "/sys";
@@ -98,6 +103,17 @@ impl UsbDevice {
         }
         Ok(ports)
     }
+}
+
+/// Takes the device path from the daemon's stall file at `path`, removes the file and
+/// re-enumerates the device. Without the file there is nothing to do: the stall has ended.
+pub fn run_stall_file(path: &Path, method: Method) -> io::Result<()> {
+    let Some(device) = stallfile::take(path)? else {
+        eprintln!("lcdd: usb-reset: no stall file {}; nothing to do", path.display());
+        return Ok(());
+    };
+    eprintln!("lcdd: usb-reset: stall file {} names {}", path.display(), device.display());
+    run(&device, method).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", device.display())))
 }
 
 /// Re-enumerates the USB device of `device` (a tty path, e.g. its `/dev/serial/by-path/`
@@ -205,28 +221,8 @@ fn write_attr(path: &Path, value: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::TempDir;
     use std::os::unix::fs::symlink;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    /// A temporary directory, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> TempDir {
-            static N: AtomicU32 = AtomicU32::new(0);
-            let n = N.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("lcdd-usbreset-{}-{n}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            TempDir(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     /// A sysfs tree as on the tested machine: ttyACM0 on 2-4, port usb2-port4 with the
     /// USB 3 peer usb3-port4 (if `peer`).
@@ -255,8 +251,8 @@ mod tests {
     #[test]
     fn finds_the_usb_device_and_its_ports() {
         let t = TempDir::new();
-        let usb_dir = fake_sysfs(&t.0, DISPLAY_ID, true);
-        let usb = UsbDevice::of_tty(&t.0, "ttyACM0").unwrap();
+        let usb_dir = fake_sysfs(t.path(), DISPLAY_ID, true);
+        let usb = UsbDevice::of_tty(t.path(), "ttyACM0").unwrap();
         assert_eq!(usb.dir, fs::canonicalize(&usb_dir).unwrap());
         assert_eq!(usb.name(), "2-4");
         usb.check_id().unwrap();
@@ -268,24 +264,24 @@ mod tests {
     #[test]
     fn port_without_peer() {
         let t = TempDir::new();
-        fake_sysfs(&t.0, DISPLAY_ID, false);
-        let ports = UsbDevice::of_tty(&t.0, "ttyACM0").unwrap().ports().unwrap();
+        fake_sysfs(t.path(), DISPLAY_ID, false);
+        let ports = UsbDevice::of_tty(t.path(), "ttyACM0").unwrap().ports().unwrap();
         assert_eq!(ports.len(), 1);
     }
 
     #[test]
     fn refuses_other_devices() {
         let t = TempDir::new();
-        fake_sysfs(&t.0, ("0403", "6001"), true);
-        let e = UsbDevice::of_tty(&t.0, "ttyACM0").unwrap().check_id().unwrap_err();
+        fake_sysfs(t.path(), ("0403", "6001"), true);
+        let e = UsbDevice::of_tty(t.path(), "ttyACM0").unwrap().check_id().unwrap_err();
         assert!(e.to_string().contains("0403:6001 is not the display"), "{e}");
     }
 
     #[test]
     fn unknown_tty() {
         let t = TempDir::new();
-        fake_sysfs(&t.0, DISPLAY_ID, true);
-        assert!(UsbDevice::of_tty(&t.0, "ttyS0").is_err());
+        fake_sysfs(t.path(), DISPLAY_ID, true);
+        assert!(UsbDevice::of_tty(t.path(), "ttyS0").is_err());
     }
 
     #[test]
@@ -325,8 +321,8 @@ mod tests {
     #[test]
     fn authorized_cycle_on_files() {
         let t = TempDir::new();
-        fake_sysfs(&t.0, DISPLAY_ID, true);
-        let usb = UsbDevice::of_tty(&t.0, "ttyACM0").unwrap();
+        fake_sysfs(t.path(), DISPLAY_ID, true);
+        let usb = UsbDevice::of_tty(t.path(), "ttyACM0").unwrap();
         let attr = usb.dir.join("authorized");
         cycle_authorized(&usb, write_attr, || assert_eq!(read_attr(&attr).unwrap(), "0")).unwrap();
         assert_eq!(read_attr(&attr).unwrap(), "1");

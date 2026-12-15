@@ -16,6 +16,9 @@ pub mod proto;
 pub mod serial;
 pub mod service;
 pub mod signal;
+pub mod stallfile;
+#[cfg(test)]
+mod testutil;
 pub mod usbreset;
 pub mod watchdog;
 pub mod worker;

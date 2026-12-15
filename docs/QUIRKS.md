@@ -126,7 +126,7 @@ Seen once, after 13.5 h of regular drawing (DESIGN §10.8): the firmware stopped
 
 **Detection.** The serial worker records its progress; after 10 s without progress it counts as stalled (DESIGN §4.8). The daemon logs it, `GET /status` reports `worker.stalled`, and under systemd the keep-alives for `WatchdogSec=` stop, so systemd restarts the daemon. A stopping process can take 30 s more, because closing the tty waits for the unsent data (`closing_wait`).
 
-**Recovery.** A re-plug. `lcdd usb-reset DEVICE` (as root) re-enumerates the USB device through sysfs without one: it disables and enables the port (default) or toggles `authorized`; the running daemon then reconnects by itself (DESIGN §4.8).
+**Recovery.** A re-plug. `lcdd usb-reset DEVICE` (as root) re-enumerates the USB device through sysfs without one: it disables and enables the port (default) or toggles `authorized`; the running daemon then reconnects by itself (DESIGN §4.8). With the units `lcdd-recover.path` and `lcdd-recover.service` from `contrib/`, systemd runs it when the daemon reports a stall (`--stall-file`), at most 3 times in 30 min.
 
 **Open.** Whether that re-enumeration revives a display in this state is not known: it was tested only on a working display, and the root hub of the tested port cannot switch its power.
 
