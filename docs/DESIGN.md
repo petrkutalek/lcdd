@@ -723,6 +723,7 @@ The bridge sends images to the daemon as raw PNG/JPEG (`POST /image`), so the da
 | `tools/lcd_clock.py` | analog clock over the HTTP API, standard library only | done |
 | `tools/anim.py` | animation over the HTTP API, shows the bytes sent per frame | done, tested against the simulated display |
 | `tools/airplay_lcd.py` | AirPlay now-playing screen from the UDP metadata of shairport-sync (cover art, title, artist, album, progress), Pillow only | done, run on hardware with shairport-sync; it led to §10.7 |
+| `tools/rozhlas_lcd.py` | live programme of a Czech Radio station from the public mujRozhlas APIs (picture, time axis, song on air, next programmes), Pillow only | done, tested against the simulated display |
 | `tools/short_bitmaps.py` | hardware test of the bitmap sizes the device does not draw (§3.3 item 10, HW-TESTING §8.16), standard library only | done, run on hardware (§10.7) |
 | `tools/testpat.py`, `assets/testpat_rgb565/` | panel test patterns (exact RGB565) and their generator | done |
 | `tools/codeshift.py`, `assets/testpat_rgb565/17_command_codes_320x480.png` | test pattern for the command code replacement (§3.3 item 9), standard library only | done, model checked against `proto::wire_pixel` |
