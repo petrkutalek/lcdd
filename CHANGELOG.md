@@ -4,6 +4,7 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 
 ## Unreleased
 
+- `tools/rozhlas_lcd.py`: example client that shows the live programme of a Czech Radio station (`--station CODE`, `--list-stations`): title, subtitle, a picture (the episode's, the cut-out of its host or the station's, scaled and sharpened), a time axis with the programme boundaries, the song on air and the next programmes, in the colour of the station. It reads the public mujRozhlas APIs over one keep-alive connection per host and posts the whole screen whenever it changed (lcdd sends only the changed pixels); `--snapshot FILE` renders one screen to a PNG file. After a restart of lcdd it draws everything again.
 - `Cargo.toml` forbids unsafe code (`[lints.rust] unsafe_code = "forbid"`) in the library, both binaries and the tests, so a new `unsafe` block fails the build and CI. The crate had none before. No change in behavior.
 
 ## 2.3.0 – 2026-12-08

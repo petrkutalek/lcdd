@@ -300,6 +300,24 @@ uv run tools/airplay_lcd.py --brightness 50 --idle-brightness 15 --off-after 600
 
 With nothing playing it shows "Nothing playing" at `--idle-brightness` and switches the display off after `--off-after` seconds. `--dump` prints every received metadata item. If lcdd restarts, the script draws the whole screen again.
 
+### Example: Czech Radio live programme
+
+[tools/rozhlas_lcd.py](tools/rozhlas_lcd.py) shows what a station of Czech Radio (Český rozhlas) broadcasts now, without audio: programme title and subtitle, a picture, a time axis with the programme boundaries, the song on air and the next programmes, in the colour of the station. It reads the public APIs of the mujRozhlas player (`api.mujrozhlas.cz`, `api.rozhlas.cz`) and the pictures from `portal.rozhlas.cz` and `data.rozhlas.cz`, over one keep-alive connection per host (through `HTTPS_PROXY` when set), and posts the whole screen whenever it changed; lcdd sends only the changed pixels to the device. Its only dependency is Pillow; text uses DejaVu Sans (`--font`, `--font-bold`).
+
+```bash
+uv run tools/rozhlas_lcd.py --station radiozurnal --brightness 50
+```
+
+```bash
+uv run tools/rozhlas_lcd.py --list-stations
+```
+
+```bash
+uv run tools/rozhlas_lcd.py --station vltava --snapshot vltava.png
+```
+
+The picture is the episode's; without one, the cut-out of its host with the host's name; without that, the station's. Pictures are scaled with Lanczos and sharpened with an unsharp mask. "Now" stays in the middle of the axis (6 px per minute) and the axis moves by 1 px every 10 s. The song appears only while the playlist reports one on air; otherwise the list of next programmes takes its place. A subtitle that only repeats the title or a date is left out. `--snapshot FILE` renders one screen to a PNG file without lcdd. If an API cannot be reached, the screen keeps the last data; if lcdd restarts, the script draws the whole screen again.
+
 ## Tests
 
 The checks of the CI workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Formatting rules are in `rustfmt.toml`:
