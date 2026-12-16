@@ -97,6 +97,7 @@ The benchmark draws colored test patterns in portrait and in landscape, and leav
 | `Device or resource busy` | another process has the port open | `fuser -v /dev/ttyACM0` |
 | HELLO reply `(0 B)` / `unknown` | the device did not answer within 1 s | unplug and replug the display, run the probe again |
 | benchmark hangs | the device stopped reading data (flow control) | Ctrl+C, replug, report the last printed line |
+| daemon: `wait=1` requests get `503`, the display does not change, nothing logged | the firmware stopped taking data (DESIGN §10.8) | before the re-plug, save `journalctl -u lcdd -o short-precise --no-pager \| tail -60`, `curl -s http://127.0.0.1:8523/status` and, as root, `cat /proc/$(pidof lcdd)/task/*/stack`; then replug |
 | garbled image | bytes lost or misaligned | report which case and orientation it happened in |
 
 ## 8. Daemon on real hardware
