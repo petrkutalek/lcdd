@@ -16,8 +16,8 @@ Data come from the public APIs that the mujRozhlas web player uses:
     data.rozhlas.cz     pictures
 
 Each host is reached over one keep-alive HTTPS connection (through HTTPS_PROXY when set),
-lcdd over one keep-alive HTTP connection. The screen is drawn as three horizontal bands
-and only bands whose pixels changed are posted.
+lcdd over one keep-alive HTTP connection. Each changed frame is posted whole; lcdd sends
+only the changed pixels to the device.
 
 usage: uv run tools/rozhlas_lcd.py --station CODE [--url http://127.0.0.1:8523]
                                     [--brightness 0-100] [--font PATH] [--font-bold PATH]
@@ -59,12 +59,6 @@ PPM = 6
 TICK = 12
 # baseline of the last line of the list of next programmes
 LIST_END = 474
-
-# screen bands posted separately: (x, y, w, h)
-TOP = (0, 0, WIDTH, AXIS_Y - 44)
-AXIS = (0, AXIS_Y - 44, WIDTH, 70)
-INFO = (0, AXIS_Y + 26, WIDTH, HEIGHT - AXIS_Y - 26)
-BANDS = (TOP, AXIS, INFO)
 
 API = "api.mujrozhlas.cz"
 PLAYLIST_API = "api.rozhlas.cz"
@@ -731,8 +725,8 @@ class Lcd:
 
     def __init__(self, conn: http.client.HTTPConnection) -> None:
         self.conn = conn
-        # band -> digest of the pixels last drawn there
-        self.drawn: dict[tuple, bytes] = {}
+        # digest of the frame last drawn; an unchanged frame is not posted again
+        self.drawn: bytes | None = None
         self.ready = False
         self.last_request = 0.0
 
@@ -768,7 +762,7 @@ class Lcd:
 
     def setup(self, brightness: int | None) -> None:
         self.request("GET", "/status")
-        self.drawn.clear()
+        self.drawn = None
         if brightness is not None:
             # the brightness command also switches the screen on
             self.post_json("/brightness", {"level": brightness})
@@ -776,17 +770,15 @@ class Lcd:
         self.ready = True
 
     def draw(self, frame: Image.Image) -> None:
-        for band in BANDS:
-            x, y, w, h = band
-            image = frame.crop((x, y, x + w, y + h))
-            digest = hashlib.sha256(image.tobytes()).digest()
-            if self.drawn.get(band) == digest:
-                continue
-            with io.BytesIO() as out:
-                image.save(out, format="PNG", compress_level=1)
-                body = out.getvalue()
-            self.request("POST", f"/image?x={x}&y={y}&w={w}&h={h}", body, "image/png")
-            self.drawn[band] = digest
+        digest = hashlib.sha256(frame.tobytes()).digest()
+        if digest == self.drawn:
+            return
+        with io.BytesIO() as out:
+            frame.save(out, format="PNG", compress_level=1)
+            body = out.getvalue()
+        # the whole screen; lcdd compares it with the panel and sends only the changed pixels
+        self.request("POST", f"/image?x=0&y=0&w={WIDTH}&h={HEIGHT}", body, "image/png")
+        self.drawn = digest
 
 
 # ---------------------------------------------------------------- main loop

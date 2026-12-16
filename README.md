@@ -302,7 +302,7 @@ With nothing playing it shows "Nothing playing" at `--idle-brightness` and switc
 
 ### Example: Czech Radio live programme
 
-[tools/rozhlas_lcd.py](tools/rozhlas_lcd.py) shows what a station of Czech Radio (Český rozhlas) broadcasts now, without audio: programme title and subtitle, a picture, a time axis with the programme boundaries, the song on air and the next programmes, in the colour of the station. It reads the public APIs of the mujRozhlas player (`api.mujrozhlas.cz`, `api.rozhlas.cz`) and the pictures from `portal.rozhlas.cz` and `data.rozhlas.cz`, over one keep-alive connection per host (through `HTTPS_PROXY` when set), and posts only the screen bands that changed. Its only dependency is Pillow; text uses DejaVu Sans (`--font`, `--font-bold`).
+[tools/rozhlas_lcd.py](tools/rozhlas_lcd.py) shows what a station of Czech Radio (Český rozhlas) broadcasts now, without audio: programme title and subtitle, a picture, a time axis with the programme boundaries, the song on air and the next programmes, in the colour of the station. It reads the public APIs of the mujRozhlas player (`api.mujrozhlas.cz`, `api.rozhlas.cz`) and the pictures from `portal.rozhlas.cz` and `data.rozhlas.cz`, over one keep-alive connection per host (through `HTTPS_PROXY` when set), and posts the whole screen whenever it changed; lcdd sends only the changed pixels to the device. Its only dependency is Pillow; text uses DejaVu Sans (`--font`, `--font-bold`).
 
 ```bash
 uv run tools/rozhlas_lcd.py --station radiozurnal --brightness 50
