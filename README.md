@@ -401,6 +401,10 @@ The HTTP API has **no authentication and no TLS**. With this unit, every host in
 - `systemctl stop`, a restart and the shutdown of the computer send `SIGTERM`. With the default `--on-exit off` the daemon then switches the screen off and exits with status 0, within about 4 s at most (requests in progress get 1 s, a full frame in progress is completed). Many computers keep USB powered while off (standby power), so without this the display would stay lit with its last content.
 - `Restart=always` with `RestartSec=2` restarts the daemon if the process exits.
 
+### Display that stops taking data
+
+The display's firmware can stop taking data while the device stays on USB ([docs/QUIRKS.md](docs/QUIRKS.md) item 9). The daemon does not detect it: HTTP keeps answering, drawing requests with `wait=1` get `503`, and nothing is logged. A restart does not help, and the old process can take 30 s to end. A re-enumeration through sysfs without a power cut does not help either. Unplug and replug the display; the running daemon reconnects by itself ([docs/DESIGN.md §10.8](docs/DESIGN.md#108-display-that-stops-taking-data-2026-12-15-2026-12-16)).
+
 ### After a system resume
 
 If the display shows wrong content after suspend or hibernation while the daemon keeps running (the device stayed on USB), a sleep hook can restart it with `POST /reset`; the daemon then reconnects and redraws everything. Not tested on hardware yet (HW-TESTING §8.15). Install as `/usr/lib/systemd/system-sleep/lcdd` and make it executable:

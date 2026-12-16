@@ -166,6 +166,7 @@ The REST handlers do not touch the framebuffers directly. They call a small serv
 - **Coalescing.** When clients write faster than the port can transfer, intermediate states are skipped and only the latest content is sent.
 - **Diff after quantization.** Changes that disappear in RGB565, such as JPEG noise in the low bits, are not sent.
 - **Recovery.** Two things count as a disconnect: a write error, and a hang-up on the descriptor. The hang-up is checked with `poll()` every second while idle, without sending anything to the device. A disconnect marks the panel FB as invalid. The worker then tries to reopen the same device path once per second. After it succeeds it sends HELLO, the mirror mode, the orientation and `SCREEN_OFF`, then runs a normal flush: a full redraw from the desired FB, and `SCREEN_ON` followed by the brightness if the power state is on. Clients can keep posting images while the device is disconnected; with `wait=1` they get `503` after the timeout.
+- **Limit.** A device that stops taking data while it stays on USB is not detected: `write()` and `tcdrain()` have no timeout and the descriptor reports no hang-up, so the worker blocks until the device leaves USB (§10.8).
 - **Start.** The desired FB is filled with `--background`. The panel FB starts invalid, so the first flush sends a full frame. Power handling is in §4.4.
 
 ### 4.4 Power states
@@ -590,6 +591,50 @@ The timing made no difference: rectangles 0.05 s, 0.25 s and 1 s apart, alone or
 A first fix enlarged only rectangles of 3, 6 or 8 pixels and wrote a last payload piece of 16 bytes together with the 64 bytes before it (2 576 B as 2 496 + 80 B). On the panel, rows 3, 6 and 8 and the small shapes were then drawn, but rows 35, 38 and 40 (70, 76 and 80 B) ended 3, 6 and 8 pixels short, and 161×8 still lacked its last 8 pixels. The rows 35, 38 and 40 had been short in the first run as well; at that size the difference had been missed on the photo. The rule is therefore the length of the last USB packet, not of the payload or of the write (§3.3 item 10), and the change of the write split had no effect, because the packets on the bus were the same.
 
 With the corrected fix (`diff::drawable` on the last packet), `tools/short_bitmaps.py` showed every row complete and 1 px longer than the one above, rows 35, 38 and 40 included, all small shapes, and the 161×8 bar with a straight end.
+
+### 10.8 Display that stops taking data (2026-12-15, 2026-12-16)
+
+Seen twice on the same module and port (root hub of an Intel xHCI controller, `2-4`, USB 2 port `usb2-port4` with the USB 3 peer `usb3-port4`), with the daemon 2.3.0 and the unit of `contrib/`. The firmware stopped taking data while the module stayed on USB. The kernel log has no USB event until the re-plug, and the daemon logged nothing.
+
+**What the daemon does.** The bulk OUT transfers no longer complete. `write()` blocks once the driver's buffers are full, `tcdrain()` blocks with fewer bytes; neither has a timeout, and the descriptor reports no hang-up. The serial worker therefore blocks for good, while HTTP keeps answering: every drawing request with `wait=1` gets `503` (`stored, but not flushed to the device in time (disconnected or busy)`). `GET /status` shows `connected: true` if the worker blocked during a flush, and `connected: false` if it blocked during INIT at a (re)connect. The daemon does not detect the state and logs nothing.
+
+**2026-12-15.** The daemon had run for 13.5 h with a client drawing regularly. The display then stopped showing changes.
+
+| Time | Event |
+|---|---|
+| 07:44:38 | `systemctl restart`: `SIGTERM received; stopping` |
+| 07:44:41 | `serial worker did not finish within 3 s; exiting` |
+| 07:45:08 | `State 'stop-sigterm' timed out. Killing.` (`TimeoutStopSec=30s`), `SIGKILL` |
+| 07:45:11.9 | process gone, 30.4 s after `exiting`; result `timeout` |
+| 07:45:12 | new process: `listening`, but neither `connected` nor `cannot open` |
+| 07:45:24–07:45:57 | the same again: worker does not finish, the process ends 30.1 s after `exiting` |
+| 07:45:58 | third process: `listening`, nothing more for 34 s |
+| 07:46:32 | re-plug: `unexpected HELLO reply`, `connected (unknown)`, 4.5 ms later `write failed: Input/output error`, then `No such file or directory` |
+| 07:46:36 | `connected (USBMONITOR_3_5)`; the display works |
+
+**2026-12-16.** The display stopped taking data again. Two re-enumerations through sysfs were tried by hand, one after the other, without a re-plug in between.
+
+| Time | Event |
+|---|---|
+| 08:15 | port `disable` 1 on `usb3-port4` and `usb2-port4`, after 2 s 0 (USB 2 port first): the device left USB and was back as `/dev/ttyACM0` 2741 ms after the start |
+| 08:15:21.441 | daemon: `unexpected HELLO reply`, `connected (unknown)`; 5 ms later `write failed: Input/output error`, then `cannot open …: No such file or directory (retrying)` |
+| after | no further `connected`; `GET /status`: `connected: false`, `connects: 1`, `flushes: 0` |
+| ~08:19 | the daemon holds `/dev/ttyACM0` open; stack of its serial thread: `tty_wait_until_sent` ← `tty_ioctl`, i.e. `tcdrain()` |
+| 08:20 | `authorized` 0 on `2-4`, after 2 s 1: back as `/dev/ttyACM0` 2106 ms after the start |
+| 08:20:45 | daemon: the same four lines as at 08:15:21; afterwards `connects: 2`, `flushes: 0`, the serial thread again in `tty_wait_until_sent` |
+
+Findings:
+
+- The worker was blocked in `write()` or `tcdrain()`: on 2026-12-15 the main thread waited the 3 s of `STOP_TIMEOUT` for it in vain, and nothing else in the worker takes that long; on 2026-12-16 the stack shows `tcdrain()`.
+- The firmware took no data and did not answer HELLO. INIT (`worker::init`) writes HELLO, waits 1 s for the reply, writes the mirror mode, the orientation and `SCREEN_OFF`, and calls `tcdrain()`, its only one: a process that logs `listening` and then neither `connected` nor `cannot open` is blocked there.
+- A restart of the daemon does not help: the new process blocks again in INIT. `POST /reset` cannot help either, because the firmware does not read the RESET command.
+- Each stopping process ended about 30 s after `exiting`, also when `SIGKILL` came 3 s earlier: closing the tty waits for the unsent data up to the port's `closing_wait` (`TIOCGSERIAL` on the module: `closing_wait=30.00 s`). `SIGKILL` does not shorten that wait. Changing `closing_wait` needs `CAP_SYS_ADMIN`.
+- A re-enumeration makes the tty hang up: the blocked call returns, the next write fails with `EIO`, and the worker disconnects and reopens the device, as at a re-plug. `connected (unknown)` and the `connects` count at that moment do not mean a working connection: the blocked INIT returned only because of the hang-up, without a HELLO reply.
+- Neither re-enumeration revived the display: the worker reopened the device and blocked again in the `tcdrain()` of INIT. A bus reset (port disabled and enabled) or a deconfiguration (`authorized`) does not restart the firmware while the module keeps its power. The root hub of the port cannot switch its power (`wHubCharacteristics 0x000a`, `No power switching`), so writing `disable` there leaves the power on.
+- A re-plug, which cuts the power, revived the display within 4 s.
+- On a working display (2026-12-15) both re-enumerations ended with a working connection within 3–4 s. After `authorized` the first HELLO was left unanswered twice (`unknown`); after the port was disabled and enabled it was answered. In a separate check the module left the first of five HELLOs unanswered and answered the others.
+
+Open: on a hub with per-port power switching (`lsusb -v` of the hub: `wHubCharacteristics` … `Per-port power switching`), writing `1` to the port's `disable` also switches the port's power off (the kernel clears `PORT_POWER`; uhubctl uses the same attribute), which is a power cycle like a re-plug. Whether that revives the display is not tested. A hub with ganged switching cuts the power only when all its ports are off. What causes the state is not known.
 
 ## 11. MCP bridge (`lcdd-mcp`)
 

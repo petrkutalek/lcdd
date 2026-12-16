@@ -16,6 +16,7 @@ The firmware of the UsbMonitor 3.5" (Turing Smart Screen rev. A, `1a86:5722`, [R
 | 6 | Undefined state after power-up: white screen, orientation and mirror mode unknown | white flash, partly drawn frame, lost orientation after a system resume | INIT at every (re)connect, full frame drawn while the screen is off, then `SCREEN_ON` | `worker::Worker::connect`, `worker::init` | DESIGN §4.3, §4.4, §10.2 |
 | 7 | Commands are not framed: the firmware counts bytes | a command inside bitmap payload, or a 16-byte command split into two writes, puts the following commands out of step | one thread owns the port; 16-byte commands are one `write()`; RESET only between flushes; a stop completes the flush in progress | `proto::long_command`, `worker` | DESIGN §3.3 item 2, §3.4, §4.6, §4.7 |
 | 8 | RESET (101) is reported to leave some modules unusable until replugged | the display ignores drawing | no automatic reset; RESET only on `POST /reset` | `worker::Worker::reset_device` | DESIGN §4.7 |
+| 9 | The firmware can stop taking data while the module stays on USB; it then does not answer HELLO either | the serial worker blocks in `write()`/`tcdrain()` without a timeout; nothing is drawn, `wait=1` requests get `503`; a restart of the daemon blocks again in INIT | none: not detected; only a power cycle (re-plug) revives the module | `worker::init`, `worker::Worker::send` | DESIGN §4.3, §10.8 |
 
 ## 1. Combined writes are not drawn
 
@@ -119,6 +120,14 @@ The firmware has no framing: it counts bytes. A command written into the middle 
 
 Reports in turing-smart-screen-python say that RESET (101) can leave some modules ignoring drawing until they are replugged (issue #562, PR #1138). lcdd never resets on its own. `POST /reset` sends RESET, waits up to 5 s for the device to leave USB, and the normal reconnect then runs INIT and redraws the full frame (DESIGN §4.7). Not yet tested on the module used for lcdd (HW-TESTING §8.15).
 
+## 9. The firmware stops taking data
+
+Seen twice on the same module and port, once after 13.5 h of regular drawing (DESIGN §10.8). The firmware stopped taking data while the module stayed on USB. The bulk OUT transfers no longer completed, so `write()` and `tcdrain()` blocked without a timeout, and the descriptor reported no hang-up. HELLO got no reply. What causes the state is not known.
+
+**Behavior of lcdd.** Not detected. HTTP keeps answering; drawing requests with `wait=1` get `503`; `GET /status` shows `connected: true` or, if the worker blocked during INIT, `false`; nothing is logged. A restart of the daemon blocks again in INIT, and a stopping process takes about 30 s more to end, because closing the tty waits for the unsent data (`closing_wait`). `POST /reset` cannot help: the firmware does not read the command.
+
+**Recovery.** A re-plug. A re-enumeration through sysfs without a power cut (port `disable`, `authorized`) makes the tty hang up and the daemon reconnect, but the firmware still takes no data and the worker blocks again in INIT. On a hub with per-port power switching, disabling the port also cuts its power; whether that revives the module is not tested.
+
 ## Cost of the workarounds
 
 None of the workarounds lowers the sustained throughput of about 246 kB/s (DESIGN §10.2). They cost time per bitmap (quirk 1), extra pixels for some rectangle sizes (quirk 2), and color accuracy for about 10 % of the colors (quirk 3). Time figures below convert bytes at 246 kB/s, i.e. 8.1 µs per pixel.
@@ -133,6 +142,7 @@ None of the workarounds lowers the sustained throughput of about 246 kB/s (DESIG
 | 6 | INIT and full redraw per (re)connect | 44 B INIT + 307 200 B frame | about 1.25 s before the screen comes on | none | – |
 | 7 | flush completed on stop | none | up to one flush (≤ 1.25 s) longer shutdown, limit `STOP_TIMEOUT` = 3 s | none | – |
 | 8 | no automatic RESET | none | none | none | recovery from a stuck module is manual (`POST /reset`, replug) |
+| 9 | none | none | none | none | a stalled module needs a re-plug |
 
 ### Split writes (quirk 1)
 
@@ -190,3 +200,4 @@ Effect on typical content:
 2. **Pauses.** The vendor's program pauses 10 ms after the header and after the payload; lcdd does not. Whether the pauses would prevent the byte loss of quirk 3 is not known.
 3. **Probe step 5.** A single combined full frame was reported as drawn, which does not fit quirk 1 (DESIGN §10.3).
 4. **RESET** on the tested module (HW-TESTING §8.15).
+5. **Quirk 9:** its cause; detection in the daemon; whether a port power cycle through a hub with per-port power switching revives the module.

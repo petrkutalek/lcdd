@@ -4,6 +4,7 @@ The project uses [semantic versioning](https://semver.org/). The public interfac
 
 ## Unreleased
 
+- Documentation: the display's firmware can stop taking data while it stays on USB (DESIGN §10.8, QUIRKS item 9, README, HW-TESTING §7). Seen twice. The daemon does not detect it: the serial worker blocks in `write()`/`tcdrain()`, `wait=1` requests get `503`, a restart blocks again in INIT. A re-enumeration through sysfs (port `disable`, `authorized`) without a power cut does not revive the display; a re-plug does. No change in behavior.
 - `Cargo.toml` forbids unsafe code (`[lints.rust] unsafe_code = "forbid"`) in the library, both binaries and the tests, so a new `unsafe` block fails the build and CI. The crate had none before. No change in behavior.
 
 ## 2.3.0 – 2026-12-08
